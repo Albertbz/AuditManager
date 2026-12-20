@@ -484,15 +484,10 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
             before = FileSize(db.FilePath) + FileSize(db.FilePath + "-wal");
             // Pages only partly used count whole, so this errs high: the file usually ends up smaller
             used = db.UsedBytes();
-            // The copy goes to the temp folder, then through the write-ahead log next to the database
-            string dbRoot = Path.GetPathRoot(Path.GetFullPath(db.FilePath)) ?? "";
-            string tempRoot = Path.GetPathRoot(Path.GetFullPath(Path.GetTempPath())) ?? "";
-            long needed = string.Equals(dbRoot, tempRoot, StringComparison.OrdinalIgnoreCase) ? 2 * used : used;
-            long free = new DriveInfo(dbRoot).AvailableFreeSpace;
-            if (free < needed + needed / 10)
+            if (DiskSpace.Shortage(db.FilePath, used) is { } shortage)
             {
                 Interlocked.Exchange(ref compacting, 0);
-                return TextCommandResult.Error(Lang.Get("auditmanager:compact-nospace", Mb(needed), Mb(free)));
+                return TextCommandResult.Error(Lang.Get("auditmanager:compact-nospace", Mb(shortage.Needed), Mb(shortage.Free)));
             }
         }
         catch (Exception e)

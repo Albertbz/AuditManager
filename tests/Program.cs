@@ -88,6 +88,7 @@ static class Program
         TestWriter();
         TestLogParsing();
         TestTranslatedLogLines();
+        TestDiskSpace();
         TestInteractionMerge();
         TestRecordLimits();
         TestDamageTally();
@@ -1599,6 +1600,18 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
             Lang.ChangeLanguage(before!);
             Directory.Delete(assets, true);
         }
+    }
+
+    static void TestDiskSpace()
+    {
+        var mounts = new[] { "/", "/srv", "/srv/game/", "/tmp" };
+        Check(DiskSpace.MountOf("/srv/game/data", mounts) == "/srv/game", "the closest mount is the folder's disk");
+        Check(DiskSpace.MountOf("/srv/game", mounts) == "/srv/game", "a mount point is its own disk");
+        Check(DiskSpace.MountOf("/srv/gamedata", mounts) == "/srv", "a mount's name as a prefix is not that mount");
+        Check(DiskSpace.MountOf("/home/vs", mounts) == "/", "a folder under no other mount is on the root disk");
+        string db = Path.Combine(Path.GetTempPath(), "audit.db");
+        Check(DiskSpace.Shortage(db, 1) == null, "a tiny database fits");
+        Check(DiskSpace.Shortage(db, long.MaxValue / 8) is { } s && s.Needed == long.MaxValue / 8 * 2 && s.Free > 0, "one far too large does not, needing twice its size on one disk");
     }
 
     static AuditRecord Line(CaptureLog capture, string format, params object[] args)
