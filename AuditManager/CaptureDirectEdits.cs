@@ -79,7 +79,8 @@ internal sealed class CaptureDirectEdits : IDisposable
 
         // Block changes, on every block accessor that implements them
         int patched = 0;
-        foreach (Type t in typeof(BlockAccessorBase).Assembly.GetTypes().Where(t => typeof(BlockAccessorBase).IsAssignableFrom(t) && !t.IsAbstract))
+        // Not Assembly.GetTypes(): it throws on a dedicated server, which lacks the libraries the game's client types need
+        foreach (Type t in AccessTools.GetTypesFromAssembly(typeof(BlockAccessorBase).Assembly).Where(t => typeof(BlockAccessorBase).IsAssignableFrom(t) && !t.IsAbstract))
         {
             foreach (var m in new[]
                      {

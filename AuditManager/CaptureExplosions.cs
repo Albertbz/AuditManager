@@ -75,7 +75,11 @@ internal sealed class CaptureExplosions : IDisposable
         foreach (var type in AccessTools.AllTypes())
         {
             if (!typeof(Block).IsAssignableFrom(type) || type.ContainsGenericParameters) continue;
-            foreach (var m in AccessTools.GetDeclaredMethods(type))
+            List<MethodInfo> methods;
+            // A signature may name a type from a library that isn't there (client ones, on a dedicated server)
+            try { methods = AccessTools.GetDeclaredMethods(type); }
+            catch { continue; }
+            foreach (var m in methods)
             {
                 if (m.Name != nameof(Block.OnBlockExploded) || m.IsAbstract || m.IsStatic) continue;
                 var ps = m.GetParameters();
