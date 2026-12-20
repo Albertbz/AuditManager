@@ -105,6 +105,8 @@ public interface IAuditCellHost
     void OnPositionClicked(AuditEntryView view);
     /// <summary>True where something drawn over the rows (the day header kept at the top of the list) takes the mouse.</summary>
     bool CoversPoint(int x, int y);
+    /// <summary>The mouse is on a text the row had to cut: the host shows all of it. Asked for on every frame it should show.</summary>
+    void ShowCutText(string text);
     /// <summary>A stacked row was clicked: the host opens or shuts it.</summary>
     void ToggleStack(AuditEntryView view);
     /// <summary>A trail fork's other way was clicked: the host follows the trail that way instead.</summary>
@@ -118,7 +120,7 @@ public interface IAuditCellHost
 /// ones first. The player and action are links that filter by them, the coordinates offer to teleport there or to set
 /// them as the location, and the item
 /// icons show the normal tooltip on hover and open the stack details on click. Every text is one line, cut with "…"
-/// when it doesn't fit, so nothing can wrap onto the line below.
+/// when it doesn't fit, so nothing can wrap onto the line below; hovering a cut text shows all of it.
 /// The first row of a day also carries the day's header above it. Modelled on vanilla's AuctionCellEntry.
 /// </summary>
 public sealed class AuditCellEntry : GuiElement, IAuditRowCell
@@ -217,6 +219,8 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
         public bool CenterOnY;
         public Action? OnClick;
         public LoadedTexture? Texture;
+        /// <summary>The whole text, when the row only had room for part of it.</summary>
+        public string? CutText;
         /// <summary>Where it was drawn, scaled and relative to the cell.</summary>
         public double DrawX, DrawY;
     }
@@ -482,7 +486,6 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
         _ => 0,
     };
 
-    /// <summary>The text cut with "…" so it is at most <paramref name="maxWidth"/> (unscaled) wide.</summary>
     /// <summary>A slot's count short enough to fit on the slot: 1000 → 1k, 1500 → 1.5k, 2500000 → 2.5M.</summary>
     private static string CompactCount(int n)
     {
@@ -492,11 +495,13 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
         return (n < 10_000_000 ? Math.Floor(n / 100_000.0) / 10 : Math.Floor(n / 1_000_000.0)).ToString(inv) + "M";
     }
 
+    /// <summary>The text cut with "…" so it is at most <paramref name="maxWidth"/> (unscaled) wide.</summary>
     private static string Fit(string text, CairoFont font, double maxWidth)
     {
         double max = scaled(maxWidth);
-        if (font.GetTextExtents(text).XAdvance <= max) return text;
-        int lo = 0, hi = text.Length;
+        // No letter is narrower than 1 (unscaled): measuring more of a long text than that could fit is wasted
+        int lo = 0, hi = Math.Min(text.Length, (int)maxWidth);
+        if (hi == text.Length && font.GetTextExtents(text).XAdvance <= max) return text;
         while (lo < hi)
         {
             int mid = (lo + hi + 1) / 2;
@@ -522,9 +527,12 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
             if (!double.IsNaN(t.Limit)) maxWidth = Math.Min(maxWidth, (scaled(t.Limit) - x) / RuntimeEnv.GUIScale);
             t.Texture?.Dispose();
             t.Texture = null;
+            t.CutText = null;
             // No room left on its line
             if (maxWidth < 12) continue;
-            string text = Fit(t.Text.Replace('\n', ' '), t.Font, maxWidth);
+            string whole = t.Text.Replace('\n', ' ');
+            string text = Fit(whole, t.Font, maxWidth);
+            if (text != whole) t.CutText = whole;
             t.Texture = api.Gui.TextTexture.GenTextTexture(text, t.Font);
             t.DrawX = t.Align switch
             {
@@ -565,6 +573,18 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
             if (t.OnClick == null || t.Texture == null) continue;
             double w = t.Texture.Width, h = t.Texture.Height;
             if (rx >= t.DrawX && rx <= t.DrawX + w && ry >= t.DrawY && ry <= t.DrawY + h) return (t.OnClick, t.DrawX, t.DrawY, w, h);
+        }
+        return null;
+    }
+
+    /// <summary>The whole of the text under the mouse, if the row had to cut it.</summary>
+    private string? CutTextAt(int mx, int my)
+    {
+        double rx = mx - Bounds.absX, ry = my - Bounds.absY;
+        foreach (var t in texts)
+        {
+            if (t.CutText == null || t.Texture == null) continue;
+            if (rx >= t.DrawX && rx <= t.DrawX + t.Texture.Width && ry >= t.DrawY && ry <= t.DrawY + t.Texture.Height) return t.CutText;
         }
         return null;
     }
@@ -640,6 +660,7 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
         }
         MouseOverCursor = link != null || overMore ? "linkselect" : null;
         foreach (var t in texts) DrawText(t);
+        if (active && CutTextAt(mx, my) is { } cut) host.ShowCutText(cut);
         DrawText(morePiece);
 
         foreach (double dx in dividers)

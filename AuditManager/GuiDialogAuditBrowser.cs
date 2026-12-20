@@ -555,6 +555,8 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
                 .AddSmallButton("→", () => { Navigate(back: false); return true; }, forwardBounds, EnumButtonStyle.Small, "forward")
                 .AddHoverText(Lang.Get("auditmanager:button-back-hint"), CairoFont.WhiteDetailText(), 260, backBounds.FlatCopy(), "backhint")
                 .AddHoverText(Lang.Get("auditmanager:button-forward-hint"), CairoFont.WhiteDetailText(), 260, forwardBounds.FlatCopy(), "forwardhint")
+                // Outside the list's clip, so the list can't cut it off
+                .AddInteractiveElement(cutTextTooltip = new GuiElementCutTextTooltip(capi, ElementBounds.Fixed(0, 0, 0, 0)), "cuttext")
             .EndChildElements();
 
         listElem = SingleComposer.GetCellList<AuditEntryView>("list");
@@ -789,6 +791,10 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         : new AuditCellEntry(capi, bounds, view, this);
 
     private StickyDayHeader? stickyDay;
+
+    private GuiElementCutTextTooltip? cutTextTooltip;
+
+    public void ShowCutText(string text) => cutTextTooltip?.Show(text);
 
     public bool CoversPoint(int x, int y) => stickyDay?.Covers(x, y) == true;
 
@@ -2436,8 +2442,8 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             catch { /* show the rest */ }
         }
         // Items that no longer exist show as "?" icons in the row
-        string text = sb.ToString().Replace('\n', ' ');
-        return text.Length > 220 ? text.Substring(0, 220) + "…" : text;
+        // (never cut here: the row cuts it to its width and shows the rest on hover)
+        return sb.ToString().Replace('\n', ' ');
     }
 
     private static string? NullIfEmpty(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
