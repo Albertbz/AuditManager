@@ -6,7 +6,7 @@
         "Albertbz"
     ],
     "description": "Structured audit log of block, inventory, item, chat, command and vanilla audit events, with an in-game browser (real item icons, full tooltips, give-a-copy) for players with the controlserver privilege. Other mods can add their own actions.",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "side": "Universal",
     "requiredOnClient": true,
     "requiredOnServer": true,
