@@ -30,8 +30,6 @@ internal sealed class CaptureLog : IDisposable
 
     // Vanilla lines for actions a structured capture records in full (see CoveredByCapture)
     private static readonly Regex JoinRegex = R(@"^.+ joined\.$");
-    private static readonly Regex DeathRegex = R(@"^.+? died\. Death message: ");
-    private static readonly Regex PvpKillRegex = R(@"^.+? killed .+?, with item \(if any\): ");
     /// <summary>"{victim} at {pos} got {damage}/{before reductions} damage {type} {item} by {attacker}" (player on player)</summary>
     private static readonly Regex PvpDamageRegex = R(@"^.+? at .+? got \S+/\S+ damage \S+ \S+ by .+$");
     private static readonly Regex KillRegex = R(@"^Player .+? killed (?<code>\S+) at -?\d");
@@ -59,7 +57,6 @@ internal sealed class CaptureLog : IDisposable
         new(R(@"^(?<actor>.+?) revoked (?<target>.+?) privilege "), AuditActions.AdminPrivilege),
         new(R(@"^(?<actor>.+?) removed the privilege deny for '.*' from player (?<target>.+)$"), AuditActions.AdminPrivilege),
         new(R(@"^Player (?<actor>.+?) granted (?<target>.+?) the privilege "), AuditActions.AdminPrivilege),
-        new(R(@"^(?<actor>.+?) changes server config "), AuditActions.AdminConfig),
         new(R(@"^(?<actor>.+?) (?:placed|bought) an auction of "), AuditActions.Auction),
         new(R(@"^(?<actor>.+?) (?:Reclaimed selling Goods|Collected funds|Got|Retrieved) -?\d+x\S+ from \S+ Auction at "), AuditActions.Auction),
         // With the trade capture on, the structured "Traded" row takes in this line (InteractionFrame)
@@ -254,7 +251,12 @@ internal sealed class CaptureLog : IDisposable
             if (m.Groups["target"].Success) record.WithTarget(PlayerName(m.Groups["target"].Value));
             return true;
         }
-        return false;
+        var change = TranslatedLines.Current.Config.Match(body);
+        if (!change.Success) return false;
+        record.Action = AuditActions.AdminConfig;
+        string admin = PlayerName(change.Groups["actor"].Value);
+        record.By(knownPlayers.TryGetValue(admin, out var adminUid) ? adminUid : null, admin);
+        return true;
     }
 
     /// <summary>
@@ -282,12 +284,12 @@ internal sealed class CaptureLog : IDisposable
         // A container on a mount opened: the "Opened container" row. Closing one is no action (a chest's isn't either).
         if (config.CaptureInventory && AttachedOpenRecorded && HeldBagRegex.IsMatch(body)) return true;
         // "{0} died. Death message: {1}": the death row
-        if (config.CaptureDeaths && DeathRegex.IsMatch(body)) return true;
+        if (config.CaptureDeaths && TranslatedLines.Current.Death.IsMatch(body)) return true;
         // " broke container {1} at {2} dropped: ...", without a name: the explosion's row for the container lists its contents
         if (CaptureExplosions.Running && body.Contains("broke container ", StringComparison.Ordinal)) return true;
         // "{0} killed {1}, with item (if any): {2}": the victim's death row and the killer's kill row both name it
         bool pvpCovered = config.CaptureDeaths || config.CaptureEntityKills;
-        if (pvpCovered && PvpKillRegex.IsMatch(body)) return true;
+        if (pvpCovered && TranslatedLines.Current.PvpKill.IsMatch(body)) return true;
         // The player on player damage line: the attacker's "Damaged player" or kill row
         if (config.CaptureEntityDamage && PvpDamageRegex.IsMatch(body)) return true;
         // "Player {0} killed {1} at {2}"

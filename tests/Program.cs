@@ -7,6 +7,7 @@ using System.Linq;
 using System.Threading;
 using AuditManager;
 using Vintagestory.API.Common;
+using Vintagestory.API.Config;
 
 /// <summary>Logger that does nothing, so CaptureLog can be constructed without a server.</summary>
 sealed class NullLogger : LoggerBase
@@ -86,6 +87,7 @@ static class Program
         TestCommonItem();
         TestWriter();
         TestLogParsing();
+        TestTranslatedLogLines();
         TestInteractionMerge();
         TestRecordLimits();
         TestDamageTally();
@@ -1532,6 +1534,73 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         => AuditRecord.Create(action).By(uid, uid == "uid-bob" ? "Bob" : uid).At(x, y, z).WithTarget(target);
 
     /// <summary>A vanilla audit line as CaptureLog turns it into a record.</summary>
+    /// <summary>Vanilla writes three audit lines in the server's language, which must still be recognized.</summary>
+    static void TestTranslatedLogLines()
+    {
+        const string Death = "{0} died. Death message: {1}", Kill = "{0} killed {1}, with item (if any): {2}", Config = "{0} changes server config {1} to {2}.";
+        // The game's own German and Japanese; "xx" has none, so the game falls back to English
+        var languages = new Dictionary<string, Dictionary<string, string>>
+        {
+            ["en"] = new() { [Death] = Death, [Kill] = Kill, [Config] = Config },
+            ["de"] = new()
+            {
+                [Death] = "{0} ist gestorben. Todesnachricht: {1}", [Kill] = "{0} tötete {1}, mit Gegenstand (wenn verwendet): {2}",
+                [Config] = "{0} ändert Server Konfiguration {1} zu {2}.",
+            },
+            ["ja"] = new()
+            {
+                [Death] = "{0} は死にました。ダイイングメッセージ： {1}", [Kill] = "{0} が {1} を殺しました。凶器（もしあれば）：{2}",
+                [Config] = "{0} がサーバー設定 {1} を {2} に変更しました。",
+            },
+            ["xx"] = new() { ["other"] = "other" },
+        };
+        var players = new ConcurrentDictionary<string, string>();
+        players["Bob"] = "uid-bob";
+        players["Alice"] = "uid-alice";
+        string assets = Path.Combine(Path.GetTempPath(), "auditmanager-lang-" + Guid.NewGuid().ToString("N"));
+        string? before = Lang.CurrentLocale;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(assets, "game", "lang"));
+            foreach (var (code, entries) in languages)
+            {
+                File.WriteAllText(Path.Combine(assets, "game", "lang", code + ".json"), Newtonsoft.Json.JsonConvert.SerializeObject(entries));
+                var service = new TranslationService(code, new NullLogger());
+                service.PreLoad(assets);
+                Lang.AvailableLanguages[code] = service;
+            }
+            foreach (string code in languages.Keys)
+            {
+                Lang.ChangeLanguage(code);
+                var log = new ListLog();
+                var config = new AuditConfig();
+                var logger = new NullLogger();
+                using var capture = new CaptureLog(logger, log, config, "auditmanager", players);
+                if (languages[code].ContainsKey(Death)) Check(Lang.Get(Death, "Bob", "x") == string.Format(languages[code][Death], "Bob", "x"), code + ": test language is in use");
+                logger.Audit(Lang.Get(Death, "Bob", ""));
+                logger.Audit(Lang.Get(Death, "Bob", "Player Bob got killed by a wolf"));
+                logger.Audit(Lang.Get(Kill, "Bob", "Alice", null!));
+                logger.Audit(Lang.Get(Kill, "Bob", "Alice", "game:spear"));
+                Check(log.Records.Count == 0, code + ": death and kill lines skipped while their capture is on");
+                config.CaptureDeaths = config.CaptureEntityKills = false;
+                logger.Audit(Lang.Get(Death, "Bob", "x"));
+                logger.Audit(Lang.Get(Kill, "Bob", "Alice", "game:spear"));
+                Check(log.Records.Count == 2, code + ": death and kill lines kept when no capture records them");
+                logger.Audit(Lang.Get(Config, "Player Bob", "MaxClients", 20));
+                var r = log.Records.Last();
+                Check(r.Action == AuditActions.AdminConfig && r.ActorUid == "uid-bob" && r.ActorName == "Bob", code + ": server config change has its action and admin");
+                logger.Audit("{0} tried to interact with a block out of range.", "Bob");
+                Check(log.Records.Last().Action == AuditActions.VanillaAudit, code + ": other lines are still plain ones");
+            }
+        }
+        finally
+        {
+            foreach (string code in languages.Keys) Lang.AvailableLanguages.Remove(code);
+            Lang.ChangeLanguage(before!);
+            Directory.Delete(assets, true);
+        }
+    }
+
     static AuditRecord Line(CaptureLog capture, string format, params object[] args)
         => capture.Parse(EnumLogType.Audit, CaptureLog.Format(format, args)) ?? throw new Exception("line skipped: " + format);
 
