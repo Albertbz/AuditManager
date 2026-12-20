@@ -121,6 +121,23 @@ internal static class InteractionFrame
     /// <summary>The player whose action is running on this thread, or null outside one.</summary>
     public static string? CurrentPlayerUid => current?.PlayerUid;
 
+    /// <summary>
+    /// The player whose action is running on this thread, and the name their entity shows: their nametag, which a mod can
+    /// set to something else (The Basics: a nickname, or nothing). Null outside an action, or when they aren't known.
+    /// </summary>
+    public static (IPlayer Player, string ShownName)? CurrentPlayer()
+    {
+        if (current is not { PlayerUid: { } uid, World: { } world }) return null;
+        try
+        {
+            return world.PlayerByUid(uid) is { Entity: { } entity } player && entity.GetName() is { } shown ? (player, shown) : null;
+        }
+        catch
+        {
+            return null; // an entity that isn't set up yet (a player leaving while loading)
+        }
+    }
+
     /// <summary>Opens a frame for the player's action. False when one is already open (the outer call covers this one).</summary>
     /// <param name="usedPos">For a block interaction, the block it is about.</param>
     /// <param name="entity">For an entity interaction, the entity.</param>

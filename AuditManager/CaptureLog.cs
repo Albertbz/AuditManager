@@ -313,6 +313,13 @@ internal sealed class CaptureLog : IDisposable
     /// </summary>
     private void AttributeActor(AuditRecord record, string body)
     {
+        // Some vanilla lines (boats and armor stands picked up, berries picked) name a player by their nametag, not their
+        // account: a line of the action running now that starts with it is that player's
+        if (InteractionFrame.CurrentPlayer() is { } acting && MatchesNameAt(body, acting.ShownName, 0))
+        {
+            record.By(acting.Player);
+            return;
+        }
         string? bestName = null;
         foreach (var name in knownPlayers.Keys)
         {
