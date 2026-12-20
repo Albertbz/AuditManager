@@ -1,0 +1,45 @@
+{
+    // A mod is a library: debugging starts the game with the mod's build folder added, and attaches to it.
+    // VINTAGE_STORY must point at the game folder (the one holding Vintagestory.dll).
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug Client (TestWorld)",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "build",
+            "program": "${env:VINTAGE_STORY}/Vintagestory.dll",
+            "args": [
+                "--tracelog",
+                "--addModPath", "${workspaceFolder}/AuditManager/bin/Debug/Mods",
+                "--openWorld", "TestWorld",
+                "--addOrigin", "${workspaceFolder}/AuditManager/assets"
+            ],
+            "cwd": "${env:VINTAGE_STORY}",
+            "console": "internalConsole",
+            "justMyCode": true
+        },
+        {
+            "name": "Debug Server (TestWorld)",
+            "type": "coreclr",
+            "request": "launch",
+            "preLaunchTask": "build",
+            "program": "${env:VINTAGE_STORY}/VintagestoryServer.dll",
+            "args": [
+                "--tracelog",
+                "--addModPath", "${workspaceFolder}/AuditManager/bin/Debug/Mods",
+                "--openWorld", "TestWorld",
+                "--addOrigin", "${workspaceFolder}/AuditManager/assets"
+            ],
+            "cwd": "${env:VINTAGE_STORY}",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "C#: Build Project",
+            "type": "dotnet",
+            "request": "launch",
+            "projectPath": "${workspaceFolder}/ZZCakeBuild/CakeBuild.csproj"
+        }
+    ]
+}
