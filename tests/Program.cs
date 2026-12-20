@@ -1456,6 +1456,14 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         logger.Chat("0 | Bob: hello {world}");
         r = log.Records.Last();
         Check(r.Action == AuditActions.Chat && r.ActorUid == "uid-bob" && r.Text == "hello {world}", "chat line parsed (braces with no args kept)");
+        CaptureLog.Speaking = new CaptureLog.Speaker("uid-bob", "Bob", 7);
+        var said = capture.Parse(EnumLogType.Chat, "<font color=\"#ff0000\"><strong>Old Tom</strong></font> says \"1 &lt; 2\"")!;
+        Check(said.ActorUid == "uid-bob" && said.ActorName == "Bob" && said.Target == "group 7" && said.Text == "Old Tom says \"1 &lt; 2\"", "a chat mod's line is the speaker's, under their account");
+        said = capture.Parse(EnumLogType.Chat, "7 | Alice: it was me")!;
+        Check(said.ActorUid == "uid-bob" && said.Text == "7 | Alice: it was me", "a message typed to look like another player's line stays the speaker's");
+        said = capture.Parse(EnumLogType.Chat, "7 | Bob: hello")!;
+        Check(said.ActorUid == "uid-bob" && said.Target == "group 7" && said.Text == "hello", "the game's own line is read as before while its message is handled");
+        CaptureLog.Speaking = null;
 
         logger.Notification("not captured");
         Check(log.Records.Last() == r, "other log types ignored");
@@ -1689,6 +1697,13 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
             InteractionFrame.End();
             Check(log.Records.SingleOrDefault() is { } d && d.Action == action && d.Data?["command"] == "/downed x Alice", action + " by command is one row");
         }
+        // A message said with a command: one chat row
+        log.Records.Clear();
+        InteractionFrame.Begin(log, null, "uid-bob");
+        log.Record(At(AuditActions.Command, "uid-bob", 0, 0, 0).WithText("/me waves"));
+        log.Record(At(AuditActions.Chat, "uid-bob", 0, 0, 0).WithText("Old Tom waves"));
+        InteractionFrame.End();
+        Check(log.Records.SingleOrDefault() is { Action: AuditActions.Chat, Text: "Old Tom waves" } me && me.Data?["command"] == "/me waves", "a message said with a command is one chat row");
         // CarryOn: its log line for a carry folds into the structured row; a drop's line says what became of the block
         log.Records.Clear();
         InteractionFrame.Begin(log, null, "uid-bob");

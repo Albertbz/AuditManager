@@ -26,6 +26,7 @@ internal sealed class CaptureLog : IDisposable
     /// <summary>"[modid] ...": some mods write their id capitalized ("[CarryOn] Recovery removed ...").</summary>
     private static readonly Regex ModPrefixRegex = new(@"^\[([A-Za-z0-9_\-]+)\]\s", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex ChatRegex = new(@"^(-?\d+) \| (.+?): (.*)$", RegexOptions.Compiled | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+    private static readonly Regex MarkupRegex = new(@"</?[a-zA-Z][^<>]*>", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private const string CommandPrefix = "Handling command for ";
 
     // Vanilla lines for actions a structured capture records in full (see CoveredByCapture)
@@ -133,6 +134,67 @@ internal sealed class CaptureLog : IDisposable
         if (__state) InteractionFrame.End();
     }
 
+    /// <summary>A chat message (or command) a player sent, while the server handles it.</summary>
+    /// <param name="GroupId">The channel it was sent in, null for a command: what it says may go to another one.</param>
+    internal sealed record Speaker(string Uid, string Name, int? GroupId);
+
+    /// <summary>Who sent the message being handled on this thread. Whatever is written to the chat log meanwhile is theirs.</summary>
+    [ThreadStatic] internal static Speaker? Speaking;
+
+    /// <summary>
+    /// Notes who is speaking while their message is handled. Chat mods (The Basics' proximity chat) write lines of their
+    /// own to the chat log, with a nickname and without the account, so the line alone doesn't tell whose it is.
+    /// </summary>
+    public void PatchChat(Harmony harmony)
+    {
+        try
+        {
+            var handle = AccessTools.Method(AccessTools.TypeByName("Vintagestory.Server.ServerMain"), "HandleChatMessage",
+                new[] { typeof(IServerPlayer), typeof(int), typeof(string) });
+            if (handle == null)
+            {
+                logger.Warning("[auditmanager] ServerMain.HandleChatMessage not found; messages of chat mods will show without their player.");
+                return;
+            }
+            harmony.Patch(handle,
+                prefix: new HarmonyMethod(typeof(CaptureLog), nameof(ChatPrefix)),
+                finalizer: new HarmonyMethod(typeof(CaptureLog), nameof(ChatFinalizer)));
+        }
+        catch (Exception e)
+        {
+            logger.Warning("[auditmanager] Could not patch chat: {0}", e.Message);
+        }
+    }
+
+    public static void ChatPrefix(IServerPlayer player, int groupid, string message, out Speaker? __state)
+    {
+        __state = Speaking;
+        Speaking = player?.PlayerUID is { } uid ? new Speaker(uid, player.PlayerName, message?.StartsWith('/') == true ? null : groupid) : null;
+    }
+
+    public static void ChatFinalizer(Speaker? __state) => Speaking = __state;
+
+    private AuditRecord ParseChat(string message)
+    {
+        var rec = AuditRecord.Create(AuditActions.Chat);
+        var chat = ChatRegex.Match(message);
+        var speaker = Speaking;
+        // Not the game's own line for the message being handled: a chat mod's, whatever it looks like (what a player
+        // typed can look like the game's line for someone else)
+        if (speaker != null && !(chat.Success && chat.Groups[2].Value == speaker.Name
+            && chat.Groups[1].Value == speaker.GroupId?.ToString(CultureInfo.InvariantCulture)))
+        {
+            if (speaker.GroupId is { } group) rec.WithTarget("group " + group.ToString(CultureInfo.InvariantCulture));
+            // Without the colours and bold of the nickname, so it reads and is found as it was said (a typed "<" is escaped)
+            return rec.By(speaker.Uid, speaker.Name).WithText(MarkupRegex.Replace(message, ""));
+        }
+        if (!chat.Success) return rec.WithText(message);
+        string name = chat.Groups[2].Value;
+        return rec.By(knownPlayers.TryGetValue(name, out var uid) ? uid : null, name)
+            .WithTarget("group " + chat.Groups[1].Value)
+            .WithText(chat.Groups[3].Value);
+    }
+
     private void OnEntryAdded(EnumLogType type, string format, object[] args)
     {
         try
@@ -155,23 +217,7 @@ internal sealed class CaptureLog : IDisposable
 
     internal AuditRecord? Parse(EnumLogType type, string message)
     {
-        if (type == EnumLogType.Chat)
-        {
-            var chat = ChatRegex.Match(message);
-            var rec = AuditRecord.Create(AuditActions.Chat);
-            if (chat.Success)
-            {
-                string name = chat.Groups[2].Value;
-                rec.By(knownPlayers.TryGetValue(name, out var uid) ? uid : null, name)
-                    .WithTarget("group " + chat.Groups[1].Value)
-                    .WithText(chat.Groups[3].Value);
-            }
-            else
-            {
-                rec.WithText(message);
-            }
-            return rec;
-        }
+        if (type == EnumLogType.Chat) return ParseChat(message);
 
         string action = AuditActions.VanillaAudit;
         string body = message;

@@ -312,7 +312,8 @@ internal static class InteractionFrame
     /// <item>Vanilla's "started a fire at" line goes when the fire's "Placed block" row is there, and its trader line
     /// gives the money to the "Traded" row.</item>
     /// <item>The "Left" row takes in vanilla's disconnect line, with the kick reason.</item>
-    /// <item>An admin row (game mode, kick, ban, privilege, config) takes in the command that did it.</item>
+    /// <item>An admin row (game mode, kick, ban, privilege, config) takes in the command that did it.
+    /// So does a chat message said with a command.</item>
     /// </list>
     /// </summary>
     internal static List<AuditRecord> Merge(List<AuditRecord> rows, string? playerUid, IWorldAccessor? world, MergeContext? ctx = null)
@@ -490,6 +491,12 @@ internal static class InteractionFrame
             or AuditActions.DownedKnock or AuditActions.DownedRevive or AuditActions.DownedExecute) is { } cleared)
         {
             if (!string.IsNullOrEmpty(command.Text)) cleared.WithData("command", command.Text!);
+            drop.Add(command);
+        }
+        // ...or that said something (The Basics' /me, /yell, /ooc...)
+        else if (command != null && mine.FirstOrDefault(r => r.Action == AuditActions.Chat) is { } said)
+        {
+            if (!string.IsNullOrEmpty(command.Text)) said.WithData("command", command.Text!);
             drop.Add(command);
         }
         else if (command != null && mine.FirstOrDefault(r => IsAdminLine(r.Action)) is { } admin)
