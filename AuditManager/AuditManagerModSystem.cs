@@ -134,6 +134,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         RegisterAction(AuditActions.PlayerHurt, AuditCategory.Player, "auditmanager:action-player.hurt");
         RegisterAction(AuditActions.EntityKill, AuditCategory.Entity, "auditmanager:action-entity.kill");
         RegisterAction(AuditActions.EntityDamage, AuditCategory.Entity, "auditmanager:action-entity.damage");
+        RegisterAction(AuditActions.EntityPlace, AuditCategory.Entity, "auditmanager:action-entity.place");
         RegisterAction(AuditActions.EntityMount, AuditCategory.Entity, "auditmanager:action-entity.mount");
         RegisterAction(AuditActions.EntityDismount, AuditCategory.Entity, "auditmanager:action-entity.dismount");
         RegisterAction(AuditActions.PlayerKill, AuditCategory.Player, "auditmanager:action-player.kill");
@@ -201,6 +202,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         captures.Add(new CaptureWorkplaces(api, this, config, harmony));
         captures.Add(new CaptureInventoryOrigins(api, this, config, harmony));
         captures.Add(new CaptureMounts(api, this, config, harmony));
+        captures.Add(new CaptureEntityPlacing(api, this, config, harmony));
         captures.Add(new CaptureFarming(api, this, config, harmony));
         captures.Add(new CaptureExplosions(api, this, config, captureBlocks, harmony));
         captures.Add(new CaptureIgniting(api, this, config, captureBlocks, harmony));
@@ -644,6 +646,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
             AuditActions.EntityDamage or AuditActions.PlayerDamage => Off((config.CaptureEntityDamage, nameof(AuditConfig.CaptureEntityDamage))),
             AuditActions.PlayerHurt => Off((config.CapturePlayerDamageTaken, nameof(AuditConfig.CapturePlayerDamageTaken))),
             AuditActions.EntityMount or AuditActions.EntityDismount => Off((config.CaptureMounts, nameof(AuditConfig.CaptureMounts))),
+            AuditActions.EntityPlace => Off((config.CaptureEntityPlacing, nameof(AuditConfig.CaptureEntityPlacing))),
             AuditActions.CarryPickup or AuditActions.CarryPlace or AuditActions.CarryDrop => Off((config.CaptureCarryOn, nameof(AuditConfig.CaptureCarryOn))),
             _ when AuditActions.IsWrittenWord(code) => Off((config.CaptureWrittenWord, nameof(AuditConfig.CaptureWrittenWord))),
             _ when AuditActions.IsDead(code) => Off((config.CaptureDead, nameof(AuditConfig.CaptureDead))),

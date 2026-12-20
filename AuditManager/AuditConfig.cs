@@ -60,6 +60,8 @@ public sealed class AuditConfig
     /// </summary>
     public bool CapturePlayerDamageTaken { get; set; } = true;
     public bool CaptureSessions { get; set; } = true;
+    /// <summary>Players placing items that become entities: launching rafts and boats, setting up armor stands, straw dummies, creatures.</summary>
+    public bool CaptureEntityPlacing { get; set; } = true;
     /// <summary>Players mounting and dismounting boats, carts, animals, beds, seats...</summary>
     public bool CaptureMounts { get; set; } = true;
     /// <summary>Blocks picked up, carried, placed down and dropped with the CarryOn mod (only when it is installed).</summary>

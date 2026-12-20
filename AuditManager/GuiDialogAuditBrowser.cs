@@ -1200,12 +1200,15 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             ? Lang.Get("auditmanager:holder-destroyed")
             : role == AuditStackRole.Broken && view.Entry.Action == AuditActions.FireBurn ? Lang.Get("auditmanager:holder-burned")
             : view.Entry.Action is AuditActions.Explosion or AuditActions.ThieveryBlast || role == AuditStackRole.Broken && view.Entry.Action == AuditActions.ExplosionBlock ? Lang.Get("auditmanager:holder-blownup")
+            : view.Entry.Action == AuditActions.EntityPlace ? Lang.Get("auditmanager:holder-entity")
             : HolderName(AuditTrail.KindAfter(role, view.Entry.Action), view);
-        string before = role == AuditStackRole.Placed && view.InCreative && view.Entry.Action != AuditActions.Craft
+        string before = (role == AuditStackRole.Placed || view.Entry.Action == AuditActions.EntityPlace) && view.InCreative && view.Entry.Action != AuditActions.Craft
             ? Lang.Get("auditmanager:holder-creativecopy")
             // Pickpocketed: from the player the row is about, not its own
             : view.Entry.Action == AuditActions.ThieveryPickpocket ? view.Entry.Target ?? "?"
             : view.Entry.Action == AuditActions.ThieveryBlast && view.Container != null ? view.Container.DisplayName
+            // An entity picked up whole, as it was placed
+            : role == AuditStackRole.PickedUp && view.EntityId != 0 ? Lang.Get("auditmanager:holder-entity")
             : HolderName(AuditTrail.KindBefore(role, view.Entry.Action), view);
         string text = before + " \u2192 " + after;
         if (view.Entry.TrailMade) text += " " + Lang.Get("auditmanager:follow-made");
@@ -1246,6 +1249,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             where = kind switch
             {
                 AuditTrail.Kind.Player => Lang.Get("auditmanager:seen-player", holder),
+                _ when newest.Entry.Action == AuditActions.EntityPlace => Lang.Get("auditmanager:holder-entity"),
                 AuditTrail.Kind.Container => Lang.Get("auditmanager:seen-container", holder),
                 AuditTrail.Kind.None => Lang.Get("auditmanager:seen-unknown"),
                 _ => holder,
@@ -1873,6 +1877,17 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
                     Slot = new DummySlot(creature, dummyInventory),
                 };
         }
+        // A placed entity leads its row, to be followed by its id (its mounts too); the item it was made from follows as the item
+        if (view.Container == null && e.Action == AuditActions.EntityPlace
+            && view.Stacks.FirstOrDefault(s => s.Dto.Role == (int)AuditStackRole.Put && s.Stack != null) is { } placedAs)
+        {
+            view.Container = new StackView
+            {
+                Dto = new AuditStackDto { Index = -1, Role = (int)AuditStackRole.Container, Class = placedAs.Dto.Class, Code = placedAs.Dto.Code, Quantity = 1 },
+                Stack = placedAs.Stack,
+                Slot = placedAs.Slot,
+            };
+        }
         // A mount or dismount row leads with what was ridden (the entity, or a bed's block): it is the row's entity, which
         // is followed by its id, not an item carried along a stack trail
         if (view.Container == null && e.Action is AuditActions.EntityMount or AuditActions.EntityDismount)
@@ -2398,7 +2413,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         {
             string? name = e.Target == CaptureDead.CorpseCode && view.CorpseOwner is { } owner ? Lang.Get("auditmanager:corpse-of", owner) : NameOf(e.Target);
             // An entity without a creature item: its name, not its code
-            if (name == null && (AuditActions.IsFight(e.Action) || e.Action is AuditActions.EntityMount or AuditActions.EntityDismount or AuditActions.ContainerOpen
+            if (name == null && (AuditActions.IsFight(e.Action) || e.Action is AuditActions.EntityPlace or AuditActions.EntityMount or AuditActions.EntityDismount or AuditActions.ContainerOpen
                 or AuditActions.DownedDown or AuditActions.TextWrite)) name = EntityNameOf(e.Target);
             // A holder that is neither an item nor a block (a Written Word sheet on a wall)
             // (no colon in the key: the game would take what is before it as the domain)

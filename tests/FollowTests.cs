@@ -245,6 +245,7 @@ static class FollowTests
         CraftTrail(check, tempDb);
         ContainerLife(check, tempDb);
         CarryLife(check, tempDb);
+        LaunchedLife(check, tempDb);
         FallingBlocks(check, tempDb);
         SetDownBag(check, tempDb);
         Explosions(check, tempDb);
@@ -612,6 +613,38 @@ static class FollowTests
         check(twoIds.SequenceEqual(new long[] { 21, 23 }) && two.Entries.Single(e => e.Id == 23 && !e.TrailBranch).Uncertain
             && two.Entries.Any(e => e is { TrailBranch: true, Id: 24, BranchFromId: 21, BranchForward: true }),
             "with a second identical item in the inventory the next hop is uncertain, and the other placement is the other way" + Got(twoIds));
+    }
+
+    /// <summary>A raft launched, drifted off and picked up far away: one trail, by the entity it was in between.</summary>
+    static void LaunchedLife(Action<bool, string> check, Func<string> tempDb)
+    {
+        var db = new AuditDatabase(tempDb());
+        db.Initialize();
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000;
+        using (var w = db.OpenWriter())
+        {
+            w.Write(new[]
+            {
+                /* 1 */ Row(AuditActions.InventoryTake, "a", "Alice", t, 5, 5, AuditStackRole.Taken, Bytes()),
+                /* 2 */ Row(AuditActions.EntityPlace, "a", "Alice", t + 60_000, 10, 10, AuditStackRole.Put, Bytes(), entityId: 700),
+                // Another raft dropped as an item and taken off the ground, next to where the first is picked up
+                /* 3 */ Row(AuditActions.ItemDrop, "c", "Carol", t + 120_000, 900, 900, AuditStackRole.Dropped, Bytes()),
+                /* 4 */ Row(AuditActions.ItemPickup, "b", "Bob", t + 1_800_000, 900, 901, AuditStackRole.PickedUp, Bytes(), entityId: 700),
+                /* 5 */ Row(AuditActions.InventoryPut, "b", "Bob", t + 1_900_000, 30, 30, AuditStackRole.Put, Bytes()),
+                // Placed in creative mode, the held one stays and is dropped
+                /* 6 */ Row(AuditActions.ItemPickup, "d", "Dave", t + 2_000_000, 50, 50, AuditStackRole.PickedUp, Bytes()),
+                /* 7 */ Row(AuditActions.EntityPlace, "d", "Dave", t + 2_100_000, 51, 50, AuditStackRole.Put, Bytes(), entityId: 701).WithData("creative", true),
+                /* 8 */ Row(AuditActions.ItemDrop, "d", "Dave", t + 2_200_000, 60, 60, AuditStackRole.Dropped, Bytes()),
+                /* 9 */ Row(AuditActions.ItemPickup, "e", "Erin", t + 2_210_000, 60, 61, AuditStackRole.PickedUp, Bytes(), entityId: 701),
+            });
+        }
+        string Follow(long entry) => string.Join(",", db.QueryTrail(new AuditQueryRequest { FollowMode = FollowModes.Trail, FollowEntryId = entry },
+            new AuditTrail.Options(), CancellationToken.None).Entries.Where(e => !e.TrailBranch).Select(e => e.Id).Reverse());
+        foreach (long start in new long[] { 1, 2, 4, 5 })
+            check(Follow(start) == "1,2,4,5", $"a launched raft is followed to whoever picks it up, from row {start} (got {Follow(start)})");
+        check(Follow(3) == "3", "a dropped raft is not the one picked up off the water (got " + Follow(3) + ")");
+        check(Follow(6) == "6,8", "a raft placed in creative mode is a copy, the held one goes on (got " + Follow(6) + ")");
+        check(Follow(9) == "7,9", "the copy has a trail of its own (got " + Follow(9) + ")");
     }
 
     /// <summary>A chest carried with CarryOn keeps its identity, and its contents go with it.</summary>

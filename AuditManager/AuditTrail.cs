@@ -302,7 +302,9 @@ public sealed class AuditTrail
         {
             return FellFrom(r.Data) is { } from ? new Holder(Kind.Block, 0, from.Dim, from.X, from.Y, from.Z) : new Holder(Kind.None);
         }
-        if (r.Role == AuditStackRole.Placed && r.Action != AuditActions.Craft && IsCreative(r.Data)) return new Holder(Kind.Origin);
+        if ((r.Role == AuditStackRole.Placed && r.Action != AuditActions.Craft || r.Action == AuditActions.EntityPlace) && IsCreative(r.Data)) return new Holder(Kind.Origin);
+        // An entity picked up whole (a raft): it was that entity, wherever it went since it was placed
+        if (r.Role == AuditStackRole.PickedUp && r.EntityId != 0) return new Holder(Kind.Container, EntityId: r.EntityId);
         if (r.Action == AuditActions.Craft && r.HasPos && AtWorkplace(r.Data)
             && r.Role is AuditStackRole.Created or AuditStackRole.MadeInto or AuditStackRole.MadeOnGround or AuditStackRole.Placed)
         {
@@ -392,13 +394,13 @@ public sealed class AuditTrail
                 where.Add(outOf
                     // Taken by a pickpocket: on the thief's row, about this player
                     ? $"(s.role IN ({R(AuditStackRole.Taken)},{R(AuditStackRole.Contents)}) AND e.action_id = {Act(AuditActions.ThieveryPickpocket)} AND e.entity_id = $self OR e.actor_id = $actor AND "
-                    // A block placed in creative mode leaves the held stack where it was
+                    // A block (or entity) placed in creative mode leaves the held stack where it was
                         + $"(s.role IN ({R(AuditStackRole.Put)},{R(AuditStackRole.Dropped)},{R(AuditStackRole.Placed)},{R(AuditStackRole.Sold)},{R(AuditStackRole.Consumed)}) AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)}"
                         // A fallen block is on the row of whoever set it off, but never was theirs
                         + $" AND e.action_id IS NOT {Act(AuditActions.BlockFall)}"
                         // What was used up where it lay, not in their hands
                         + $" AND NOT (s.role = {R(AuditStackRole.Consumed)} AND e.action_id IN ({BlockConsumes}))"
-                        + $" AND NOT (s.role = {R(AuditStackRole.Placed)} AND IFNULL(e.data, '') LIKE '%\"creative\":\"True\"%')"
+                        + $" AND NOT ((s.role = {R(AuditStackRole.Placed)} OR e.action_id IS {Act(AuditActions.EntityPlace)}) AND IFNULL(e.data, '') LIKE '%\"creative\":\"True\"%')"
                         + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id = {Act(AuditActions.PlayerDeath)}"
                         // A carried block's contents, set down with it
                         + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}, {Act(AuditActions.InventoryPut)}, {Act(AuditActions.GroundPut)})))"
@@ -422,7 +424,9 @@ public sealed class AuditTrail
                     ? $"(s.role = {R(AuditStackRole.Taken)} AND {at} OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryTake)}, {Act(AuditActions.GroundTake)}, {Act(AuditActions.CarryPickup)}, {Act(AuditActions.WrittenWordDrop)}, {CorpseSpills}) AND {at}"
                         // A Written Word sheet that wore away where it was, what a blast destroyed in a chest
                         + $" OR s.role = {R(AuditStackRole.Consumed)} AND e.action_id IN ({BlockConsumes}) AND {at}"
-                        + (holder.EntityId == 0 ? $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({BlockSpills}) AND {AtPos}" : "") + ")"
+                        // The entity itself picked up
+                        + (holder.EntityId == 0 ? $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({BlockSpills}) AND {AtPos}"
+                            : $" OR s.role = {R(AuditStackRole.PickedUp)} AND {at}") + ")"
                     : $"(s.role = {R(AuditStackRole.Put)} AND {at} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)}"
                         + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryPut)}, {Act(AuditActions.GroundPut)}, {Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}) AND {at}"
                         + (holder.EntityId == 0 ? $" OR s.role = {R(AuditStackRole.MadeInto)} AND {AtPos}" : "") + ")");
@@ -436,7 +440,8 @@ public sealed class AuditTrail
                 cmd.Parameters.AddWithValue("$ts", holder.Ts);
                 cmd.Parameters.AddWithValue("$win", window);
                 where.Add(outOf
-                    ? $"s.role = {R(AuditStackRole.PickedUp)}"
+                    // (an entity picked up whole never lay there as an item)
+                    ? $"s.role = {R(AuditStackRole.PickedUp)} AND e.entity_id IS NULL"
                     // Dropped items, a death's or broken container's contents, and broken blocks themselves
                     : $"(s.role IN ({R(AuditStackRole.Dropped)},{R(AuditStackRole.MadeOnGround)}) OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.PlayerDeath)}, {BlockSpills}, {Act(AuditActions.WrittenWordDrop)}, {Act(AuditActions.ThieveryPickpocket)}, {CorpseSpills})"
                         + $" OR s.role = {R(AuditStackRole.Broken)} AND e.action_id = {Act(AuditActions.BlockBreak)})");
