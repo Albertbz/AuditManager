@@ -26,6 +26,11 @@ namespace AuditManager;
 /// the blocks a fall is about to take (<see cref="pending"/>) and for each falling block, which passes it on to the
 /// blocks its removal and landing set off. Falls nobody set off show as the server's.
 /// </para>
+/// <para>
+/// Stratum (a server fork) has its own falling block system: falls wait in a queue, those with no player near are worked out
+/// without a falling entity, and stuck entities are settled in place. Its methods are found by name
+/// (<see cref="PatchStratum"/>); without it, none of that applies.
+/// </para>
 /// </summary>
 internal sealed class CaptureFalling : IDisposable
 {
@@ -49,7 +54,7 @@ internal sealed class CaptureFalling : IDisposable
         public string? Name;
     }
 
-    private sealed class FallInfo
+    internal sealed class FallInfo
     {
         public BlockPos From = null!;
         public int OriginalId;
@@ -73,6 +78,13 @@ internal sealed class CaptureFalling : IDisposable
     /// <summary>Blocks about to fall (a later cave-in layer, sand falling next tick) and who set them off.</summary>
     private readonly Dictionary<(int X, int Y, int Z, int Dim), (Cause Cause, long Ms)> pending = new();
     private readonly ConditionalWeakTable<EntityBlockFalling, FallInfo> falls = new();
+    /// <summary>Block updates the server has queued for its next tick, who set them off and how many are queued there.</summary>
+    private readonly Dictionary<(int X, int Y, int Z, int Dim), (Cause Cause, long Ms, int Count)> updates = new();
+    /// <summary>Stratum: blocks waiting in its queue to fall, for as long as that takes.</summary>
+    private readonly Dictionary<(int X, int Y, int Z, int Dim), (Cause Cause, long Ms)> requested = new();
+    /// <summary>Inside a cave-in layer: the checks it puts off are its cause's too.</summary>
+    [ThreadStatic] private static int layers;
+    private static readonly FieldInfo? DropsField = AccessTools.Field(typeof(EntityBlockFalling), "drops");
 
     public CaptureFalling(ICoreServerAPI sapi, IAuditLog log, AuditConfig config, CaptureBlocks blocks, Harmony harmony)
     {
@@ -81,7 +93,7 @@ internal sealed class CaptureFalling : IDisposable
         this.config = config;
         this.blocks = blocks;
         Instance = this;
-        tickListener = sapi.Event.RegisterGameTickListener(_ => Sweep(false), 5000);
+        tickListener = sapi.Event.RegisterGameTickListener(_ => { Sweep(false); Forget(); }, 5000);
 
         var fb = typeof(EntityBlockFalling);
         Patch(harmony, AccessTools.Constructor(fb, new[] { typeof(Block), typeof(BlockEntity), typeof(BlockPos), typeof(AssetLocation),
@@ -106,7 +118,7 @@ internal sealed class CaptureFalling : IDisposable
         // Where a fall starts later than its cause: the blocks a cave-in takes and the sand that falls next tick
         var rock = typeof(BlockBehaviorUnstableRock);
         Patch(harmony, AccessTools.Method(rock, "getNearestUnstableBlocks"), null, nameof(CollapsePostfix), null, "cave-ins");
-        Patch(harmony, AccessTools.Method(rock, "collapseLayer"), nameof(LayerPrefix), null, nameof(CauseFinalizer), "cave-in layers");
+        Patch(harmony, AccessTools.Method(rock, "collapseLayer"), nameof(LayerPrefix), null, nameof(LayerFinalizer), "cave-in layers");
         Patch(harmony, AccessTools.Method(typeof(BlockBehaviorUnstableFalling), "TryFalling"), nameof(TryFallingPrefix), null, null, "sand and gravel falling");
 
         // Causes
@@ -120,7 +132,35 @@ internal sealed class CaptureFalling : IDisposable
             nameof(ExplosionPrefix), null, nameof(CauseFinalizer), "falls set off by explosions");
         Patch(harmony, AccessTools.Method(typeof(BEBehaviorBurning), nameof(BEBehaviorBurning.KillFire)),
             nameof(BurnPrefix), null, nameof(CauseFinalizer), "falls set off by fire");
+
+        // A block leaving or landing updates its neighbours a tick later
+        Type? map = AccessTools.TypeByName("Vintagestory.Server.ServerWorldMap");
+        Patch(harmony, map == null ? null : AccessTools.Method(map, "TriggerNeighbourBlockUpdate", new[] { typeof(BlockPos) }),
+            nameof(QueueUpdatePrefix), null, null, "falls set off by other falls");
+        Patch(harmony, server == null ? null : AccessTools.Method(server, "TriggerNeighbourBlocksUpdate", new[] { typeof(BlockPos) }),
+            nameof(RunUpdatePrefix), null, nameof(CauseFinalizer), "falls set off by other falls");
+
+        PatchStratum(harmony);
     }
+
+    /// <summary>Stratum's falling block system, when the server has it.</summary>
+    private void PatchStratum(Harmony harmony)
+    {
+        Type? system = AccessTools.TypeByName("Vintagestory.GameContent.ModSystemFallingBlocks");
+        if (system == null) return;
+        isWaiting = AccessTools.Method(system, "IsPositionActiveOrPending", new[] { typeof(BlockPos) });
+        stratumInstance = AccessTools.Property(system, "Instance");
+        Type? events = AccessTools.TypeByName("Vintagestory.Server.ServerEventAPI");
+        Patch(harmony, events == null ? null : AccessTools.Method(events, "RegisterCallback", new[] { typeof(Action<float>), typeof(int) }),
+            nameof(CallbackPrefix), null, null, "Stratum's cave-in chains");
+        Patch(harmony, Declared(system, "RequestSpawn", "initialPos"), nameof(RequestPrefix), null, null, "Stratum's queued falls");
+        Patch(harmony, Declared(system, "SimulateInstantFall", "block", "startPos", "drops", "doRemoveBlock"),
+            nameof(InstantPrefix), null, nameof(InstantFinalizer), "Stratum's instant falls");
+        Patch(harmony, Declared(system, "SpawnDrops", "pos", "drops"), nameof(InstantDropsPrefix), null, null, "Stratum's instant falls breaking into items");
+    }
+
+    private static MethodInfo? Declared(Type type, string name, params string[] parameters)
+        => AccessTools.GetDeclaredMethods(type).FirstOrDefault(m => m.Name == name && parameters.All(n => m.GetParameters().Any(p => p.Name == n)));
 
     private void Patch(Harmony harmony, MethodBase? target, string? prefix, string? postfix, string? finalizer, string what)
     {
@@ -204,6 +244,51 @@ internal sealed class CaptureFalling : IDisposable
         Enter(self.CauseOf(___startedByPlayerUid), out __state);
     }
 
+    private static (int, int, int, int) Key(BlockPos pos) => (pos.X, pos.Y, pos.Z, pos.dimension);
+
+    /// <summary>A block changed, and the server will update its neighbours later: what that sets off is still this cause's.</summary>
+    public static void QueueUpdatePrefix(BlockPos pos)
+    {
+        if (pos == null) return;
+        if (instant is { } fall) fall.Updated(pos);
+        if (Instance is not { } self || !self.Enabled || self.Current() is not { } cause || self.updates.Count >= MaxPending) return;
+        var key = Key(pos);
+        self.updates[key] = (cause, Environment.TickCount64, self.updates.TryGetValue(key, out var queued) ? queued.Count + 1 : 1);
+    }
+
+    public static void RunUpdatePrefix(BlockPos pos, out (bool, Cause?) __state)
+    {
+        __state = default;
+        // (one called directly, not from the queue, runs inside its cause)
+        if (Instance is not { } self || self.updates.Count == 0 || pos == null || self.Current() != null) return;
+        var key = Key(pos);
+        if (!self.updates.TryGetValue(key, out var queued)) return;
+        if (queued.Count > 1) self.updates[key] = (queued.Cause, queued.Ms, queued.Count - 1);
+        else self.updates.Remove(key);
+        Enter(queued.Cause, out __state);
+    }
+
+    /// <summary>Drops the causes of updates that never ran and of queued falls that were called off.</summary>
+    private void Forget()
+    {
+        long now = Environment.TickCount64;
+        foreach (var k in updates.Where(kv => now - kv.Value.Ms > PendingMs).Select(kv => kv.Key).ToList()) updates.Remove(k);
+        if (requested.Count == 0) return;
+        try
+        {
+            object? system = stratumInstance?.GetValue(null);
+            foreach (var k in requested.Where(kv => now - kv.Value.Ms > PendingMs).Select(kv => kv.Key).ToList())
+            {
+                if (system == null || isWaiting?.Invoke(system, new object[] { new BlockPos(k.X, k.Y, k.Z, k.Dim) }) is not true) requested.Remove(k);
+            }
+        }
+        catch (Exception e)
+        {
+            requested.Clear();
+            Fail("queued falls", e);
+        }
+    }
+
     private void Remember(BlockPos pos, Cause cause)
     {
         long now = Environment.TickCount64;
@@ -212,11 +297,11 @@ internal sealed class CaptureFalling : IDisposable
             foreach (var k in pending.Where(kv => now - kv.Value.Ms > PendingMs).Select(kv => kv.Key).ToList()) pending.Remove(k);
             if (pending.Count >= MaxPending) pending.Clear();
         }
-        pending[(pos.X, pos.Y, pos.Z, pos.dimension)] = (cause, now);
+        pending[Key(pos)] = (cause, now);
     }
 
     private Cause? Remembered(BlockPos pos)
-        => pending.TryGetValue((pos.X, pos.Y, pos.Z, pos.dimension), out var p) && Environment.TickCount64 - p.Ms <= PendingMs ? p.Cause : null;
+        => pending.TryGetValue(Key(pos), out var p) && Environment.TickCount64 - p.Ms <= PendingMs ? p.Cause : null;
 
     /// <summary>A cave-in picked the blocks it takes: they fall layer by layer, the later layers after their cause is gone.</summary>
     public static void CollapsePostfix(List<BlockPos> __result)
@@ -229,6 +314,7 @@ internal sealed class CaptureFalling : IDisposable
     public static void LayerPrefix(IOrderedEnumerable<BlockPos> yorderedPositions, out (bool, Cause?) __state)
     {
         __state = default;
+        layers++;
         if (Instance is not { } self || !self.Enabled || ambient != null || yorderedPositions == null) return;
         try
         {
@@ -236,6 +322,25 @@ internal sealed class CaptureFalling : IDisposable
             if (first != null) Enter(self.Remembered(first), out __state);
         }
         catch (Exception e) { self.Fail("cave-in", e); }
+    }
+
+    public static void LayerFinalizer((bool Set, Cause? Before) __state)
+    {
+        if (layers > 0) layers--;
+        CauseFinalizer(__state);
+    }
+
+    /// <summary>Stratum checks around a cave-in a moment later, instead of at once: what those checks bring down is its cause's.</summary>
+    public static void CallbackPrefix(ref Action<float> __0)
+    {
+        if (layers == 0 || __0 == null || Instance is not { } self || !self.Enabled || self.Current() is not { } cause) return;
+        var run = __0;
+        __0 = dt =>
+        {
+            Enter(cause, out var state);
+            try { run(dt); }
+            finally { CauseFinalizer(state); }
+        };
     }
 
     /// <summary>Sand or gravel that will fall on the next tick.</summary>
@@ -264,7 +369,7 @@ internal sealed class CaptureFalling : IDisposable
                 From = pos,
                 OriginalId = original.Id,
                 Kind = original.HasBehavior<BlockBehaviorUnstableRock>() ? CaveIn : Falling,
-                Cause = self.Current() ?? self.Remembered(pos),
+                Cause = self.TakeRequested(pos) ?? self.Current() ?? self.Remembered(pos),
             };
             if (original.Id != 0)
             {
@@ -306,6 +411,40 @@ internal sealed class CaptureFalling : IDisposable
         }
     }
 
+    /// <summary>It is a block again, at <paramref name="pos"/>.</summary>
+    private void Landed(FallInfo info, BlockPos pos, int oldId)
+    {
+        var world = sapi.World;
+        Block now = world.BlockAccessor.GetBlock(pos);
+        ItemStack placed;
+        try { placed = now.OnPickBlock(world, pos) ?? new ItemStack(now); } catch { placed = new ItemStack(now); }
+        var record = Fall(info, pos, now.Code?.ToString()).Stack(AuditStackRole.Placed, placed);
+        AddContents(record, info);
+        if (oldId > 0 && world.GetBlock(oldId)?.Code is { } old) record.WithData("replaced", old.ToString());
+        End(info, record);
+    }
+
+    /// <summary>It broke into its drops (and a container's contents: the game empties the block entity it took along).</summary>
+    private void Broke(FallInfo info, BlockPos pos, string? code, ItemStack[]? drops)
+    {
+        var record = Fall(info, pos, code);
+        foreach (var stack in drops ?? Array.Empty<ItemStack>())
+        {
+            if (stack != null) record.Stack(AuditStackRole.Dropped, stack);
+        }
+        AddContents(record, info);
+        End(info, record);
+    }
+
+    /// <summary>It is gone without landing: what took it in (a pile of the same, snow) is at <paramref name="end"/>.</summary>
+    private void TakenIn(FallInfo info, BlockPos end, bool ended)
+    {
+        var record = Fall(info, end, info.Original!.Target);
+        foreach (var s in info.Original.Stacks) record.Stack(s);
+        if (ended && sapi.World.BlockAccessor.GetBlock(end) is { Id: > 0 } onto) record.WithData("onto", onto.Code?.ToString());
+        End(info, record);
+    }
+
     /// <summary>The fall ended with this row.</summary>
     private void End(FallInfo info, AuditRecord record)
     {
@@ -322,12 +461,7 @@ internal sealed class CaptureFalling : IDisposable
         {
             try
             {
-                BlockPos end = info.Entity.Pos.AsBlockPos;
-                var record = Fall(info, end, info.Original!.Target);
-                foreach (var s in info.Original.Stacks) record.Stack(s);
-                // What took it in: a pile of the same, snow
-                if (!info.Entity.Alive && sapi.World.BlockAccessor.GetBlock(end) is { Id: > 0 } onto) record.WithData("onto", onto.Code?.ToString());
-                End(info, record);
+                TakenIn(info, info.Entity.Pos.AsBlockPos, !info.Entity.Alive);
             }
             catch (Exception e)
             {
@@ -370,15 +504,9 @@ internal sealed class CaptureFalling : IDisposable
         {
             self.NoteLeft(info);
             if (remove || pos == null) return;
-            var world = self.sapi.World;
-            Block now = world.BlockAccessor.GetBlock(pos);
+            Block now = self.sapi.World.BlockAccessor.GetBlock(pos);
             if (now.Id == 0 || now.Id == __state.OldId) return;
-            ItemStack placed;
-            try { placed = now.OnPickBlock(world, pos) ?? new ItemStack(now); } catch { placed = new ItemStack(now); }
-            var record = Fall(info, pos, now.Code?.ToString()).Stack(AuditStackRole.Placed, placed);
-            AddContents(record, info);
-            if (__state.OldId > 0 && world.GetBlock(__state.OldId)?.Code is { } old) record.WithData("replaced", old.ToString());
-            self.End(info, record);
+            self.Landed(info, pos, __state.OldId);
         }
         catch (Exception e) { self.Fail("falling block landing", e); }
     }
@@ -395,17 +523,147 @@ internal sealed class CaptureFalling : IDisposable
         try
         {
             self.NoteLeft(info);
-            var record = Fall(info, pos, __instance.Block?.Code?.ToString());
-            foreach (var stack in ___drops ?? Array.Empty<ItemStack>())
-            {
-                if (stack == null) continue;
-                record.Stack(AuditStackRole.Dropped, stack);
-            }
-            // (its contents drop too: the game empties the block entity it took along)
-            AddContents(record, info);
-            self.End(info, record);
+            self.Broke(info, pos, __instance.Block?.Code?.ToString(), ___drops);
         }
         catch (Exception e) { self.Fail("falling block drops", e); }
+    }
+
+    #endregion
+
+    #region Stratum
+
+    private MethodInfo? isWaiting;
+    private PropertyInfo? stratumInstance;
+
+    /// <summary>A fall Stratum works out at once: one without a falling entity, or an entity it settles where it is.</summary>
+    public sealed class InstantFall
+    {
+        internal FallInfo Info = null!;
+        internal bool Settles;
+        internal int BlockId;
+        internal BlockPos Start = null!;
+        /// <summary>Where it should end going straight down, and what was there.</summary>
+        internal BlockPos Spot = null!;
+        internal int SpotId;
+        internal BlockPos? Placed;
+        internal BlockPos? Dropped;
+        internal ItemStack[]? Drops;
+        internal InstantFall? Outer;
+        internal (bool, Cause?) Cause;
+
+        /// <summary>Called for each block update during the fall: the one where the block now is, is its landing.</summary>
+        internal void Updated(BlockPos pos)
+        {
+            if (Placed != null || pos.X != Start.X || pos.Z != Start.Z || pos.dimension != Start.dimension) return;
+            if (Instance?.sapi.World.BlockAccessor.GetBlock(pos).Id == BlockId) Placed = pos.Copy();
+        }
+    }
+
+    [ThreadStatic] private static InstantFall? instant;
+
+    private Cause? TakeRequested(BlockPos pos) => requested.Remove(Key(pos), out var r) ? r.Cause : null;
+
+    /// <summary>A block was put in the queue. It may wait there for minutes in a big collapse, so its cause is kept until it falls.</summary>
+    public static void RequestPrefix(BlockPos initialPos)
+    {
+        if (Instance is not { } self || !self.Enabled || initialPos == null) return;
+        try
+        {
+            if ((self.Current() ?? self.Remembered(initialPos)) is { } cause) self.requested[Key(initialPos)] = (cause, Environment.TickCount64);
+            else self.requested.Remove(Key(initialPos));
+        }
+        catch (Exception e) { self.Fail("queued fall", e); }
+    }
+
+    /// <summary>The falling entity being settled: it gave its own drops along.</summary>
+    private FallInfo? SettlingAt(BlockPos start, ItemStack[]? drops)
+    {
+        if (drops is { Length: > 0 }) return airborne.FirstOrDefault(i => ReferenceEquals(DropsField?.GetValue(i.Entity), drops));
+        return airborne.FirstOrDefault(i => i.From.Equals(start)) ?? airborne.FirstOrDefault(i => i.Entity.Pos.AsBlockPos.Equals(start));
+    }
+
+    private BlockPos SpotBelow(BlockPos start)
+    {
+        var ba = sapi.World.BlockAccessor;
+        var pos = start.Copy();
+        while (pos.Y > 0)
+        {
+            var below = pos.DownCopy();
+            Block block = ba.GetMostSolidBlock(below);
+            if (block.Replaceable < 6000 && !block.IsLiquid()) break;
+            pos = below;
+        }
+        return pos;
+    }
+
+    public static void InstantPrefix(Block block, BlockPos startPos, ItemStack[] drops, bool doRemoveBlock, out InstantFall? __state)
+    {
+        __state = null;
+        if (Instance is not { } self || !self.Enabled || block == null || startPos == null) return;
+        try
+        {
+            var ba = self.sapi.World.BlockAccessor;
+            var start = startPos.Copy();
+            FallInfo? info;
+            if (doRemoveBlock)
+            {
+                Block original = ba.GetBlock(start);
+                if (original.Id == 0) return;
+                info = new FallInfo
+                {
+                    From = start,
+                    OriginalId = original.Id,
+                    Kind = original.HasBehavior<BlockBehaviorUnstableRock>() ? CaveIn : Falling,
+                    Cause = self.TakeRequested(start) ?? self.Current() ?? self.Remembered(start),
+                    Original = self.blocks.BuildBreakRecord(null, start),
+                };
+            }
+            else info = self.SettlingAt(start, drops);
+            if (info == null) return;
+
+            var spot = self.SpotBelow(start);
+            var fall = new InstantFall
+            {
+                Info = info, Settles = !doRemoveBlock, BlockId = block.Id, Start = start, Spot = spot, SpotId = ba.GetBlock(spot).Id, Outer = instant,
+            };
+            Enter(info.Cause, out fall.Cause);
+            instant = fall;
+            __state = fall;
+        }
+        catch (Exception e) { self.Fail("instant fall", e); }
+    }
+
+    public static void InstantDropsPrefix(BlockPos pos, ItemStack[] drops)
+    {
+        if (instant is not { } fall || fall.Dropped != null || pos == null) return;
+        fall.Dropped = pos.Copy();
+        fall.Drops = drops;
+    }
+
+    public static void InstantFinalizer(InstantFall? __state)
+    {
+        if (__state is not { } fall) return;
+        instant = fall.Outer;
+        CauseFinalizer(fall.Cause);
+        if (Instance is not { } self) return;
+        try
+        {
+            var ba = self.sapi.World.BlockAccessor;
+            if (fall.Placed is { } placed)
+            {
+                // (the spot it left counts as replaced only when something else was there)
+                bool known = placed.Equals(fall.Spot) && !(placed.Equals(fall.Start) && !fall.Settles);
+                self.Landed(fall.Info, placed, known ? fall.SpotId : 0);
+            }
+            else if (fall.Dropped is { } dropped) self.Broke(fall.Info, dropped, self.sapi.World.GetBlock(fall.BlockId)?.Code?.ToString(), fall.Drops);
+            // A settled entity without a landing is recorded once it is gone (Sweep). Still in place: it didn't fall.
+            else if (!fall.Settles && ba.GetBlock(fall.Start).Id != fall.Info.OriginalId)
+            {
+                var below = fall.Spot.DownCopy();
+                self.TakenIn(fall.Info, ba.GetBlock(fall.Spot).Id != 0 ? fall.Spot : below, true);
+            }
+        }
+        catch (Exception e) { self.Fail("instant fall", e); }
     }
 
     #endregion
