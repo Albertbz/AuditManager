@@ -2121,6 +2121,10 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         return string.Join(", ", parts);
     }
 
+    /// <summary>What is in a bag that was set down or taken back: shown as icons, but it isn't what the row is about.</summary>
+    private static bool IsBagContents(string action, StackView s)
+        => action is AuditActions.GroundPut or AuditActions.GroundTake && s.Dto.Role == (int)AuditStackRole.Contents;
+
     /// <summary>What a stacked row is about: the container, block or items, with the total moved. A chat or command stack shows its newest line.</summary>
     private string StackDetail(AuditEntryView head, List<AuditEntryView> members, bool mixed)
     {
@@ -2134,7 +2138,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         else if (e.Action is AuditActions.GroundPut or AuditActions.GroundTake or AuditActions.ItemPickup or AuditActions.ItemDrop or AuditActions.Craft
                      or AuditActions.WrittenWordWallPut or AuditActions.WrittenWordWallTake
                      or AuditActions.InventoryShuffle or AuditActions.InventoryCreative
-                 && head.Stacks.Where(s => s.Stack != null).Select(s => s.Stack!.GetName()).Distinct().ToList() is { Count: > 0 } names)
+                 && head.Stacks.Where(s => s.Stack != null && !IsBagContents(e.Action, s)).Select(s => s.Stack!.GetName()).Distinct().ToList() is { Count: > 0 } names)
         {
             sb.Append(string.Join(", ", names.Take(3)));
             if (names.Count > 3) sb.Append(", …");
@@ -2326,7 +2330,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
     }
 
     /// <summary>Data keys only kept for lookups and merging: they mean nothing to the reader.</summary>
-    private static readonly HashSet<string> HiddenData = new() { "inventory", "ip", "new", "blockentity", "entityid", "decor", "stack", "imported", CaptureDead.CorpseKey, CaptureDead.OwnerKey, PlayerEntity.UidKey };
+    private static readonly HashSet<string> HiddenData = new() { "inventory", "ip", "new", "blockentity", "entityid", "decor", "stack", "imported", InteractionFrame.NoRoomKey, CaptureDead.CorpseKey, CaptureDead.OwnerKey, PlayerEntity.UidKey };
 
     /// <summary>Data values that are block or item codes, shown by name.</summary>
     private static readonly HashSet<string> CodeData = new() { "became", "replaced", "placed", "container", "block", "onto" };
@@ -2378,7 +2382,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         }
         else if (!isTextLine && e.Action is AuditActions.GroundPut or AuditActions.GroundTake or AuditActions.ItemPickup or AuditActions.ItemDrop
                      or AuditActions.WrittenWordWallPut or AuditActions.WrittenWordWallTake
-                 && view.Stacks.Where(s => s.Stack != null).Select(s => s.Stack!.GetName()).Distinct().ToList() is { Count: > 0 } names)
+                 && view.Stacks.Where(s => s.Stack != null && !IsBagContents(e.Action, s)).Select(s => s.Stack!.GetName()).Distinct().ToList() is { Count: > 0 } names)
         {
             // Items to or from the ground or the player: name what moved (the ground storage code adds nothing)
             sb.Append(string.Join(", ", names.Take(3)));

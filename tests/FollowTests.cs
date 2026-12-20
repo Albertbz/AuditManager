@@ -246,6 +246,7 @@ static class FollowTests
         ContainerLife(check, tempDb);
         CarryLife(check, tempDb);
         FallingBlocks(check, tempDb);
+        SetDownBag(check, tempDb);
         Explosions(check, tempDb);
         WrittenWordLife(check, tempDb);
         StolenLife(check, tempDb);
@@ -385,6 +386,51 @@ static class FollowTests
             check(fp == StackFingerprint.FromBytes(empty.ToBytes(), (int)EnumItemClass.Block, "game:woodbucket"), "stored container items get the new fingerprint in the background");
         }
         SqliteConnection.ClearAllPools();
+    }
+
+    /// <summary>A bag that becomes a container block when set down and an item again when taken back, and a pickaxe carried in it.</summary>
+    static void SetDownBag(Action<bool, string> check, Func<string> tempDb)
+    {
+        const string Bag = "game:backpack-normal", Placed = "immersivemodularbackpacks:backpack-placed-normal";
+        var plain = new ItemStack { Class = EnumItemClass.Item, Id = 4, StackSize = 1 };
+        var back = plain.Clone();
+        back.Attributes["placed_addons"] = new TreeAttribute();
+        var db = new AuditDatabase(tempDb());
+        db.Initialize();
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000;
+        int n = 0;
+        AuditRecord Of(string action, string uid, int x, AuditStackRole role, ItemStack? bag, bool pick)
+        {
+            var r = AuditRecord.Create(action).By(uid, uid).At(x, 100, 10).WithTarget(bag != null && x == 10 ? Placed : "game:chest-east").Qty(1);
+            r.TimestampMs = t + ++n * 60_000;
+            if (bag != null) r.Stack(new AuditStackData { Role = role, Class = EnumItemClass.Item, Code = Bag, Quantity = 1, Bytes = bag.ToBytes() });
+            if (pick) r.Stack(new AuditStackData { Role = bag != null ? AuditStackRole.Contents : role, Class = EnumItemClass.Item, Code = Pick, Quantity = 1, Bytes = Bytes(100) });
+            return r;
+        }
+        using (var w = db.OpenWriter())
+        {
+            w.Write(new[]
+            {
+                /* 1 */ Of(AuditActions.InventoryTake, "a", 50, AuditStackRole.Taken, plain, false),
+                /* 2 */ Of(AuditActions.InventoryTake, "a", 50, AuditStackRole.Taken, null, true),
+                /* 3 */ Of(AuditActions.GroundPut, "a", 10, AuditStackRole.Put, plain, true),
+                /* 4 */ Of(AuditActions.GroundTake, "b", 10, AuditStackRole.Taken, back, true),
+                /* 5 */ Of(AuditActions.InventoryPut, "b", 70, AuditStackRole.Put, back, false),
+                /* 6 */ Of(AuditActions.InventoryPut, "b", 70, AuditStackRole.Put, null, true),
+            });
+        }
+        List<long> Trail(long entry, int idx) => db.QueryTrail(new AuditQueryRequest { FollowMode = FollowModes.Trail, FollowEntryId = entry, FollowStackIndex = idx },
+            new AuditTrail.Options(), CancellationToken.None).Entries.Where(e => !e.TrailBranch).Select(e => e.Id).Reverse().ToList();
+        foreach (var (entry, idx) in new[] { (1L, 0), (4L, 0), (5L, 0) })
+        {
+            var got = Trail(entry, idx);
+            check(got.SequenceEqual(new long[] { 1, 3, 4, 5 }), $"a bag set down as a block is followed from row {entry} (got {string.Join(",", got)})");
+        }
+        foreach (var (entry, idx) in new[] { (2L, 0), (3L, 1), (6L, 0) })
+        {
+            var got = Trail(entry, idx);
+            check(got.SequenceEqual(new long[] { 2, 3, 4, 6 }), $"what is in the bag is followed along with it from row {entry} (got {string.Join(",", got)})");
+        }
     }
 
     /// <summary>

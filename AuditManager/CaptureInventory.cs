@@ -163,6 +163,8 @@ internal sealed class CaptureInventory : IDisposable
         public readonly List<BlockPos> Watch = new();
         /// <summary>What each block container was when the snapshot was taken, in case the block is gone after.</summary>
         public readonly Dictionary<IInventory, (BlockPos Pos, string? Code, ItemStack? Stack)> Blocks = new();
+        /// <summary>For a held item use: the item in hand when it began, to tell a container it was set down as.</summary>
+        public ItemStack? Held;
         /// <summary>Nothing to diff (inventory capture is off): the state only ends the interaction frame.</summary>
         public bool Empty;
         /// <summary>This call opened the interaction frame and its finalizer must end it.</summary>
@@ -350,9 +352,11 @@ internal sealed class CaptureInventory : IDisposable
         IInventory? cursorInv = null;
         bool externalChanged = false;
         var changed = new List<(IInventory Inv, bool IsCursor, List<SlotChange> Changes)>();
+        var rebuilt = new List<BlockPos>();
 
         foreach (var (inv, oldStacks, oldSizes) in snap.Inventories)
         {
+            if (RecordRebuilt(snap, inv, oldStacks, oldSizes, rebuilt, ref externalChanged)) continue;
             bool isCursor = inv.ClassName == GlobalConstants.mousecursorInvClassName;
             if (isCursor) cursorInv = inv;
             var changes = new List<SlotChange>();
@@ -405,7 +409,13 @@ internal sealed class CaptureInventory : IDisposable
         // Containers the interaction created (a new ground storage pile): everything in them was put there
         foreach (var pos in snap.Watch)
         {
+            if (rebuilt.Any(p => p.Equals(pos))) continue;
             if (ContainerAt(pos) is not { } inv || Skip(inv) || snap.Inventories.Any(x => ReferenceEquals(x.Inv, inv))) continue;
+            if (RecordSetDown(snap, pos, inv))
+            {
+                externalChanged = true;
+                continue;
+            }
             var deltas = new List<Delta>();
             for (int i = 0; i < inv.Count; i++)
             {
@@ -419,6 +429,7 @@ internal sealed class CaptureInventory : IDisposable
 
         if (snap.Interaction)
         {
+            if (RecordTakenWhole(snap, own.Concat(cursor).ToList())) externalChanged = true;
             // Not a move between the player's own slots: hand the stacks to the frame for vanilla's lines
             if (own.Count > 0 || cursor.Count > 0)
             {
@@ -501,6 +512,105 @@ internal sealed class CaptureInventory : IDisposable
             cursorOrigins.Remove(player.PlayerUID);
         }
         return false;
+    }
+
+    /// <summary>
+    /// A block that replaced its inventory object during the action but is still the same block (Immersive Modular
+    /// Backpacks, when something is attached to a placed bag): only what differs was put in or taken out, not all the
+    /// new one holds.
+    /// </summary>
+    private bool RecordRebuilt(Snapshot snap, IInventory inv, ItemStack?[] oldStacks, int[] oldSizes, List<BlockPos> rebuilt, ref bool changed)
+    {
+        if (!snap.Blocks.TryGetValue(inv, out var before)) return false;
+        if (ContainerAt(before.Pos) is not { } now || ReferenceEquals(now, inv) || Skip(now)) return false;
+        if (sapi.World.BlockAccessor.GetBlock(before.Pos).Code?.ToString() != before.Code) return false;
+        rebuilt.Add(before.Pos);
+        var deltas = new List<Delta>();
+        for (int i = 0; i < oldStacks.Length; i++)
+        {
+            if (oldStacks[i] is { } s && oldSizes[i] > 0) Add(deltas, s, -oldSizes[i], sapi.World);
+        }
+        for (int i = 0; i < now.Count; i++)
+        {
+            if (now[i]?.Itemstack is { StackSize: > 0 } s) Add(deltas, s, s.StackSize, sapi.World);
+        }
+        deltas.RemoveAll(d => d.Quantity == 0);
+        if (deltas.Count > 0)
+        {
+            RecordExternal(snap.Player, now, deltas, null, before);
+            changed = true;
+        }
+        return true;
+    }
+
+    private static bool SameItem(ItemStack? a, ItemStack? b)
+        => a?.Collectible?.Code != null && a.Class == b?.Class && a.Collectible.Code.Equals(b.Collectible?.Code);
+
+    /// <summary>
+    /// The held item was set down as a container block that gives that item back, without the game's place event (a
+    /// backpack with Immersive Modular Backpacks): one "Put on ground" row with the item itself. What is in the
+    /// container came along in it and wasn't put in there.
+    /// </summary>
+    private bool RecordSetDown(Snapshot snap, BlockPos pos, IInventory inv)
+    {
+        if (snap.Held is not { } held || IsPile(sapi.World.BlockAccessor.GetBlockEntity(pos))) return false;
+        // Read now, not when the block was set: the mod fills in the block entity after that
+        var (code, pick) = BlockAt(pos);
+        if (code == null || AuditActions.IsOnGround(code) || !SameItem(pick, held)) return false;
+        // In survival the held stack may be used up by now: one of it
+        var record = AuditRecord.Create(AuditActions.GroundPut).By(snap.Player).At(pos).WithTarget(code).Qty(1)
+            .Stack(AuditStackRole.Put, held, 1).Contents(inv);
+        log.Record(CaptureBlocks.MarkCreative(record, snap.Player));
+        return true;
+    }
+
+    /// <summary>
+    /// A right-clicked container block that is gone, and the item it stood for is now with the player: they took it
+    /// back whole, with what is in it. Blocks with vanilla's pickup behavior are left to its "Took ... from Ground" line.
+    /// </summary>
+    private bool RecordTakenWhole(Snapshot snap, List<SlotChange> own)
+    {
+        bool any = false;
+        foreach (var (inv, stacks, sizes) in snap.Inventories)
+        {
+            if (!snap.Blocks.TryGetValue(inv, out var before) || before.Code == null || AuditActions.IsOnGround(before.Code)) continue;
+            if (sapi.World.BlockAccessor.GetBlock(before.Pos).Id != 0) continue;
+            if (CaptureBlocks.IsSetDown(sapi.World.GetBlock(new AssetLocation(before.Code)))) continue;
+            var same = own.Where(c => SameItem(c.Stack, before.Stack)).ToList();
+            if (same.Sum(c => c.Quantity) <= 0)
+            {
+                // No room for it: it fell on the ground, as if the block was broken
+                if (DroppedAt(before.Pos, before.Stack) is not { } dropped) continue;
+                var fell = AuditRecord.Create(AuditActions.BlockBreak).By(snap.Player).At(before.Pos).WithTarget(before.Code).Qty(1)
+                    .WithData(InteractionFrame.NoRoomKey, "true").Stack(AuditStackRole.Broken, dropped, 1);
+                AddContents(fell, stacks, sizes);
+                log.Record(fell);
+                continue;
+            }
+            var record = AuditRecord.Create(AuditActions.GroundTake).By(snap.Player).At(before.Pos).WithTarget(before.Code).Qty(1)
+                .WithData("became", "game:air").Stack(AuditStackRole.Taken, same.First(c => c.Quantity > 0).Stack, 1);
+            AddContents(record, stacks, sizes);
+            log.Record(record);
+            any = true;
+        }
+        return any;
+    }
+
+    private static void AddContents(AuditRecord record, ItemStack?[] stacks, int[] sizes)
+    {
+        for (int i = 0; i < stacks.Length; i++)
+        {
+            if (sizes[i] > 0) record.Stack(AuditStackRole.Contents, stacks[i], sizes[i]);
+        }
+    }
+
+    /// <summary>The item's stack when it was dropped at the block just now.</summary>
+    private ItemStack? DroppedAt(BlockPos pos, ItemStack? item)
+    {
+        long now = sapi.World.ElapsedMilliseconds;
+        var found = sapi.World.GetNearestEntity(pos.ToVec3d().Add(0.5, 0.5, 0.5), 1, 1,
+            e => e is EntityItem i && SameItem(i.Itemstack, item) && now - i.itemSpawnedMilliseconds < 250);
+        return (found as EntityItem)?.Itemstack;
     }
 
     /// <summary>
@@ -860,7 +970,7 @@ internal sealed class CaptureInventory : IDisposable
         catch (Exception e) { Instance?.sapi.Logger.Debug("[auditmanager] block interaction snapshot failed: {0}", e.Message); }
     }
 
-    public static void HeldUsePrefix(EntityAgent byEntity, BlockSelection blockSel, out Snapshot? __state)
+    public static void HeldUsePrefix(ItemSlot slot, EntityAgent byEntity, BlockSelection blockSel, out Snapshot? __state)
     {
         __state = null;
         try
@@ -869,6 +979,7 @@ internal sealed class CaptureInventory : IDisposable
             if (byEntity is not EntityPlayer ep || self.sapi.World.PlayerByUid(ep.PlayerUID) is not IServerPlayer player) return;
             // The targeted block, and the one in front of it where a new pile or placed item would go
             __state = BeginBlockSnapshot(player, null, blockSel.Position, blockSel.Face == null ? null : blockSel.Position.AddCopy(blockSel.Face));
+            if (__state != null) __state.Held = slot?.Itemstack;
         }
         catch (Exception e) { Instance?.sapi.Logger.Debug("[auditmanager] held use snapshot failed: {0}", e.Message); }
     }

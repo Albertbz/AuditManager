@@ -34,6 +34,8 @@ internal static class InteractionFrame
     private const long PendingUseMs = 30_000;
     private const int MaxHeld = 4096;
     private const string Air = "game:air";
+    /// <summary>Data key of the row of a block the player clicked to take back, which fell on the ground instead.</summary>
+    internal const string NoRoomKey = "noroom";
 
     /// <summary>
     /// Vanilla's text for an item put into, taken from or picked up off a block or entity by right-click:
@@ -316,12 +318,25 @@ internal static class InteractionFrame
         var pickups = mine.Where(r => r.Action == AuditActions.ItemPickup).ToList();
         var pairs = PairPickups(lines, pickups);
         var drop = new HashSet<AuditRecord>(madeLines.Select(l => l.Line));
+        // A block that fell on the ground when clicked (no room for it): that row has the item, the click only its block
+        if (blocks.FirstOrDefault(b => b.Data?.ContainsKey(NoRoomKey) == true) is { } fell)
+        {
+            drop.UnionWith(blocks.Where(b => b != fell && SamePos(b, fell)));
+            if (use != null && SamePos(use, fell))
+            {
+                drop.Add(use);
+                use = null;
+            }
+        }
         var added = new List<AuditRecord>();
 
         if (transfers.Count > 0)
         {
             drop.UnionWith(lines.Select(l => l.Line));
             drop.UnionWith(pairs.Values);
+            // An event for an item that a take row already has
+            drop.UnionWith(pickups.Where(p => p.Stacks.Count > 0 && p.Stacks.All(s => transfers.Any(t => AuditActions.IsTake(t.Action)
+                && t.Stacks.Any(x => x.Role == AuditStackRole.Taken && x.Code == s.Code)))));
             foreach (var b in blocks)
             {
                 // A pile the action created (a put) or emptied (a take)

@@ -1663,6 +1663,15 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         Check(log.Records.Count == 2 && put?.Data?["new"] == "true" && put.Data["replaced"] == "game:tallgrass",
             "new pile: one put row marked new, other players' lines kept");
 
+        log.Records.Clear();
+        // A bag clicked to take it back, without room for it: it fell, which is the row (with block use capture off, the removal was recorded too)
+        InteractionFrame.Begin(log, null, "uid-bob", pile);
+        log.Record(At(AuditActions.BlockBreak, "uid-bob", 10, 20, 30, "mod:bag-placed"));
+        log.Record(At(AuditActions.BlockUse, "uid-bob", 10, 20, 30, "mod:bag-placed").WithData("became", "game:air"));
+        log.Record(At(AuditActions.BlockBreak, "uid-bob", 10, 20, 30, "mod:bag-placed").WithData(InteractionFrame.NoRoomKey, "true"));
+        InteractionFrame.End();
+        Check(log.Records.Count == 1 && log.Records[0].Action == AuditActions.BlockBreak && log.Records[0].Data!.ContainsKey(InteractionFrame.NoRoomKey), "a bag that fell when taken back is one row");
+
         // Taking the last item: the pile's "Broke block" folds into the take
         log.Records.Clear();
         InteractionFrame.Begin(log, null, "uid-bob", pile);

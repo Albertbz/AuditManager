@@ -26,6 +26,8 @@ public static class StackFingerprint
         // Things that are inside the item, not the item: they come and go without it changing identity. A backpack's
         // items; what a bucket, crock, pot or mold holds, the meal in it, how much is left and whether it is sealed.
         "backpack", "contents", "recipeCode", "quantityServings", "sealed",
+        // What is strapped onto a bag with Immersive Modular Backpacks (an empty list once the bag has been set down)
+        "placed_addons",
         // CarryOn's copy of a block's data while it sits on a boat or cart: bookkeeping, not the block
         "carryonbackup",
         // Thievery's mark on a lockpick while it is used. It is taken off again right after, so stored stacks hardly ever
@@ -37,9 +39,9 @@ public static class StackFingerprint
     /// Raised whenever <see cref="IgnoredKeys"/> changes: stored fingerprints of stacks with the newly ignored keys
     /// (<see cref="VersionKeys"/>) are then worked out again in the background (see AuditDbWriter.BackfillFollow).
     /// </summary>
-    public const int Version = 4;
+    public const int Version = 5;
     /// <summary>The keys ignored since version 1, which stored stacks are searched for.</summary>
-    public static readonly string[] VersionKeys = { "contents", "recipeCode", "quantityServings", "sealed", "carryonbackup", "condition" };
+    public static readonly string[] VersionKeys = { "contents", "recipeCode", "quantityServings", "sealed", "carryonbackup", "condition", "placed_addons" };
 
     private const int MaxDepth = 16;
     private const int MinStackBytes = 12;

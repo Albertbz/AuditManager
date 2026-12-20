@@ -250,9 +250,9 @@ public sealed class AuditTrail
         AuditStackRole.Carried => Kind.Block,
         AuditStackRole.Contents when action == AuditActions.CarryPickup => Kind.Container,
         AuditStackRole.Contents when action is AuditActions.CarryPlace or AuditActions.CarryDrop => Kind.Player,
-        // A full container put on or taken off an entity (a chest carried onto a boat): its contents go with it
-        AuditStackRole.Contents when action == AuditActions.InventoryPut => Kind.Player,
-        AuditStackRole.Contents when action == AuditActions.InventoryTake => Kind.Container,
+        // A full container put on or taken off an entity (a chest carried onto a boat), or a bag set down as a block: its contents go with it
+        AuditStackRole.Contents when action is AuditActions.InventoryPut or AuditActions.GroundPut => Kind.Player,
+        AuditStackRole.Contents when action is AuditActions.InventoryTake or AuditActions.GroundTake => Kind.Container,
         // The container a row happened in stood there as a block before and after it (see WalkContainer)
         AuditStackRole.Container => Kind.Block,
         _ => Kind.None,
@@ -286,8 +286,8 @@ public sealed class AuditTrail
         AuditStackRole.Carried => Kind.Player,
         AuditStackRole.Contents when action == AuditActions.CarryPickup => Kind.Player,
         AuditStackRole.Contents when action is AuditActions.CarryPlace or AuditActions.CarryDrop => Kind.Container,
-        AuditStackRole.Contents when action == AuditActions.InventoryPut => Kind.Container,
-        AuditStackRole.Contents when action == AuditActions.InventoryTake => Kind.Player,
+        AuditStackRole.Contents when action is AuditActions.InventoryPut or AuditActions.GroundPut => Kind.Container,
+        AuditStackRole.Contents when action is AuditActions.InventoryTake or AuditActions.GroundTake => Kind.Player,
         AuditStackRole.Container => Kind.Block,
         _ => Kind.None,
     };
@@ -401,9 +401,9 @@ public sealed class AuditTrail
                         + $" AND NOT (s.role = {R(AuditStackRole.Placed)} AND IFNULL(e.data, '') LIKE '%\"creative\":\"True\"%')"
                         + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id = {Act(AuditActions.PlayerDeath)}"
                         // A carried block's contents, set down with it
-                        + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}, {Act(AuditActions.InventoryPut)})))"
+                        + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}, {Act(AuditActions.InventoryPut)}, {Act(AuditActions.GroundPut)})))"
                     : $"e.actor_id = $actor AND (s.role IN ({R(AuditStackRole.Taken)},{R(AuditStackRole.PickedUp)},{R(AuditStackRole.Bought)},{R(AuditStackRole.Created)},{R(AuditStackRole.Given)},{R(AuditStackRole.Carried)})"
-                        + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.CarryPickup)}, {Act(AuditActions.InventoryTake)}))");
+                        + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.CarryPickup)}, {Act(AuditActions.InventoryTake)}, {Act(AuditActions.GroundTake)}))");
                 return where;
             case Kind.Container:
                 string at;
@@ -419,12 +419,12 @@ public sealed class AuditTrail
                 }
                 where.Add(outOf
                     // A full container taken or carried away takes its contents with it
-                    ? $"(s.role = {R(AuditStackRole.Taken)} AND {at} OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryTake)}, {Act(AuditActions.CarryPickup)}, {Act(AuditActions.WrittenWordDrop)}, {CorpseSpills}) AND {at}"
+                    ? $"(s.role = {R(AuditStackRole.Taken)} AND {at} OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryTake)}, {Act(AuditActions.GroundTake)}, {Act(AuditActions.CarryPickup)}, {Act(AuditActions.WrittenWordDrop)}, {CorpseSpills}) AND {at}"
                         // A Written Word sheet that wore away where it was, what a blast destroyed in a chest
                         + $" OR s.role = {R(AuditStackRole.Consumed)} AND e.action_id IN ({BlockConsumes}) AND {at}"
                         + (holder.EntityId == 0 ? $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({BlockSpills}) AND {AtPos}" : "") + ")"
                     : $"(s.role = {R(AuditStackRole.Put)} AND {at} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)}"
-                        + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryPut)}, {Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}) AND {at}"
+                        + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryPut)}, {Act(AuditActions.GroundPut)}, {Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}) AND {at}"
                         + (holder.EntityId == 0 ? $" OR s.role = {R(AuditStackRole.MadeInto)} AND {AtPos}" : "") + ")");
                 return where;
             case Kind.Ground:
