@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using HarmonyLib;
 using Vintagestory.API.Common;
 using Vintagestory.API.Common.Entities;
@@ -26,6 +27,7 @@ internal sealed class CaptureEntities : IDisposable
     private readonly ICoreServerAPI sapi;
     private readonly IAuditLog log;
     private readonly AuditConfig config;
+    private readonly Action<IServerPlayer> learnPlayer;
     private readonly long tickListener;
 
     private sealed class Pending
@@ -48,15 +50,16 @@ internal sealed class CaptureEntities : IDisposable
     /// <summary>A death whose drops haven't come by then dropped nothing.</summary>
     private const long DeathDropsMs = 3000;
 
-    public CaptureEntities(ICoreServerAPI sapi, IAuditLog log, AuditConfig config, Harmony harmony)
+    public CaptureEntities(ICoreServerAPI sapi, IAuditLog log, AuditConfig config, Harmony harmony, Action<IServerPlayer> learnPlayer)
     {
         this.sapi = sapi;
         this.log = log;
         this.config = config;
+        this.learnPlayer = learnPlayer;
         Instance = this;
         try
         {
-            var disconnect = AccessTools.Method(AccessTools.TypeByName("Vintagestory.Server.ServerMain"), "DisconnectPlayer");
+            var disconnect = DisconnectMethod(AccessTools.TypeByName("Vintagestory.Server.ServerMain"), AccessTools.TypeByName("Vintagestory.Server.ConnectedClient"));
             if (disconnect == null) sapi.Logger.Warning("[auditmanager] ServerMain.DisconnectPlayer not found; disconnects will also show as a vanilla line.");
             else harmony.Patch(disconnect,
                 prefix: new HarmonyMethod(typeof(CaptureEntities), nameof(DisconnectPrefix)),
@@ -301,13 +304,27 @@ internal sealed class CaptureEntities : IDisposable
         log.Record(AuditRecord.Create(AuditActions.PlayerLeave).By(player).At(player.Entity));
     }
 
+    /// <summary>
+    /// The method every disconnect goes through. Stratum (a server fork) overloads DisconnectPlayer, and each overload
+    /// there ends up in a private one with an extra bool; vanilla has only the one with the two messages.
+    /// </summary>
+    internal static MethodInfo? DisconnectMethod(Type? server, Type? client)
+    {
+        if (server == null || client == null) return null;
+        return AccessTools.DeclaredMethod(server, "DisconnectPlayer", new[] { client, typeof(string), typeof(string), typeof(bool) })
+            ?? AccessTools.DeclaredMethod(server, "DisconnectPlayer", new[] { client, typeof(string), typeof(string) });
+    }
+
     public static void DisconnectPrefix(object client, out bool __state)
     {
         __state = false;
-        if (Instance is not { } self || !self.config.CaptureSessions) return;
+        if (Instance is not { } self) return;
         try
         {
-            if (ConnectedClients.PlayerOf(client) is { } player) __state = InteractionFrame.Begin(self.log, self.sapi.World, player.PlayerUID);
+            if (ConnectedClients.PlayerOf(client) is not { } player) return;
+            // Someone who leaves while still loading never joined, so the line about it would be nobody's and stay a row of its own
+            self.learnPlayer(player);
+            if (self.config.CaptureSessions) __state = InteractionFrame.Begin(self.log, self.sapi.World, player.PlayerUID);
         }
         catch (Exception e) { self.sapi.Logger.Debug("[auditmanager] disconnect capture failed: {0}", e.Message); }
     }

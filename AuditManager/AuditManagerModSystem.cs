@@ -191,7 +191,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         captures.Add(captureLog);
         var captureBlocks = new CaptureBlocks(api, this, config);
         captures.Add(captureBlocks);
-        captures.Add(new CaptureEntities(api, this, config, harmony));
+        captures.Add(new CaptureEntities(api, this, config, harmony, LearnPlayer));
         captures.Add(new CaptureDamage(api, this, config, harmony));
         captures.Add(new CaptureWorldEdits(api, this, config, captureBlocks, harmony));
         captures.Add(new CaptureDirectEdits(api, this, config, captureBlocks, harmony));
@@ -312,7 +312,13 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         Mod.Logger.Notification("Moved audit database from {0} to {1}", oldFile, newFile);
     }
 
-    private void OnPlayerJoin(IServerPlayer player) => knownPlayers[player.PlayerName] = player.PlayerUID;
+    private void OnPlayerJoin(IServerPlayer player) => LearnPlayer(player);
+
+    /// <summary>Remembers the player's name, so log lines naming them are theirs (<see cref="CaptureLog"/>).</summary>
+    private void LearnPlayer(IServerPlayer player)
+    {
+        if (!string.IsNullOrEmpty(player.PlayerName)) knownPlayers[player.PlayerName] = player.PlayerUID;
+    }
 
     private void OnPlayerDisconnect(IServerPlayer player)
     {

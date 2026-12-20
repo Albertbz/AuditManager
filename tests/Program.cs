@@ -1534,6 +1534,19 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
     static AuditRecord At(string action, string uid, int x, int y, int z, string? target = null)
         => AuditRecord.Create(action).By(uid, uid == "uid-bob" ? "Bob" : uid).At(x, y, z).WithTarget(target);
 
+    private sealed class FakeClient { }
+    private sealed class VanillaServer
+    {
+        public void DisconnectPlayer(FakeClient client, string? othersKickmessage = null, string? hisKickMessage = null) { }
+    }
+    /// <summary>The overloads Stratum's ServerMain has.</summary>
+    private sealed class StratumServer
+    {
+        public void DisconnectPlayer(FakeClient client, string? othersKickmessage = null, string? hisKickMessage = null) => DisconnectPlayer(client, othersKickmessage, hisKickMessage, false);
+        private void DisconnectPlayer(FakeClient client, string? othersKickmessage, string? hisKickMessage, bool hisKickMessageIsScreen) { }
+        internal void DisconnectPlayer(FakeClient client, object message) => DisconnectPlayer(client, null, null, true);
+    }
+
     /// <summary>A vanilla audit line as CaptureLog turns it into a record.</summary>
     /// <summary>Vanilla writes three audit lines in the server's language, which must still be recognized.</summary>
     static void TestTranslatedLogLines()
@@ -1954,6 +1967,10 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         log.Record(AuditRecord.Create(AuditActions.PlayerLeave).By("uid-bob", "Bob"));
         InteractionFrame.End();
         Check(log.Records.Count == 1 && log.Records[0].Data?["reason"] == "Kicked by admin", "kick is one Left row with the reason");
+
+        // Vanilla has one DisconnectPlayer; Stratum's overloads all end up in the one with the bool
+        Check(CaptureEntities.DisconnectMethod(typeof(VanillaServer), typeof(FakeClient))?.GetParameters().Length == 3, "vanilla's disconnect method is found");
+        Check(CaptureEntities.DisconnectMethod(typeof(StratumServer), typeof(FakeClient))?.GetParameters().Length == 4, "Stratum's overloaded disconnect method is found");
 
         // /gm 1: the game mode row takes in the command
         log.Records.Clear();
