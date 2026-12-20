@@ -1,10 +1,9 @@
 {
-    "$schema": "https://moddbcdn.vintagestory.at/schema/modinfo.latest.json",
     "type": "Code",
     "modid": "auditmanager",
     "name": "AuditManager",
     "authors": [
-        "Unknown"
+        "Albertbz"
     ],
     "description": "Structured audit log of block, inventory, item, chat, command and vanilla audit events, with an in-game browser (real item icons, full tooltips, give-a-copy) for players with the controlserver privilege. Other mods can add their own actions.",
     "version": "0.1.0",
@@ -12,6 +11,6 @@
     "requiredOnClient": true,
     "requiredOnServer": true,
     "dependencies": {
-        "game": "1.22.0"
+        "game": "1.22.7"
     }
 }
