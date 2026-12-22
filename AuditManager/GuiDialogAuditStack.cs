@@ -13,7 +13,7 @@ namespace AuditManager;
 /// details below: the items stored inside it (backpack contents...), its raw attributes and "Give to me". The give
 /// request only names the entry, stack index and content path; the server copies the stack from its own database.
 /// The container (or entity) the row happened in has a slot of its own above the items, and its Follow shows what
-/// went in and out of it.
+/// went in and out of it. "Add to search" puts the selected item in the browser's item filter.
 /// </summary>
 public sealed class GuiDialogAuditStack : GuiDialogGeneric
 {
@@ -61,18 +61,39 @@ public sealed class GuiDialogAuditStack : GuiDialogGeneric
     public override double DrawOrder => 0.21;
 
     private readonly Action<AuditEntryView, StackView> follow;
+    private readonly Action<string> addToSearch;
 
-    public GuiDialogAuditStack(ICoreClientAPI capi, Action<GiveStackRequest> sendGive, Action<AuditEntryView, StackView> follow)
+    /// <param name="addToSearch">Adds an item's code to the browser's item filter.</param>
+    public GuiDialogAuditStack(ICoreClientAPI capi, Action<GiveStackRequest> sendGive, Action<AuditEntryView, StackView> follow, Action<string> addToSearch)
         : base(Lang.Get("auditmanager:stack-title"), capi)
     {
         this.sendGive = sendGive;
         this.follow = follow;
+        this.addToSearch = addToSearch;
     }
 
     private StackView? Selected => containerSelected ? container : selected >= 0 && selected < shown.Count ? shown[selected] : null;
 
     /// <summary>The stack the details are about: a selected content item, else the selected logged stack.</summary>
     private ItemStack? Current => selectedContent >= 0 && selectedContent < contents.Count ? contents[selectedContent].Stack : Selected?.Stack;
+
+    /// <summary>
+    /// The code the item filter finds the selected item by. Null when nothing is selected, or for an icon that only
+    /// stands for an entity: it was never logged as an item, so searching for it would find nothing.
+    /// </summary>
+    private string? SearchCode
+    {
+        get
+        {
+            if (selectedContent >= 0 && selectedContent < contents.Count) return contents[selectedContent].Stack.Collectible.Code.ToString();
+            var sel = Selected;
+            if (sel == null || string.IsNullOrEmpty(sel.Dto.Code)) return null;
+            return containerSelected && sel.Dto.Index < 0 && IsAboutEntity ? null : sel.Dto.Code;
+        }
+    }
+
+    /// <summary>The container slot shows the entity the row is about, not a container.</summary>
+    private bool IsAboutEntity => view != null && (view.EntityId != 0 || AuditActions.IsFight(view.Entry.Action));
 
     private static double Pitch => GuiElementPassiveItemSlot.unscaledSlotSize + GuiElementItemSlotGridBase.unscaledSlotPadding;
 
@@ -238,9 +259,10 @@ public sealed class GuiDialogAuditStack : GuiDialogGeneric
 
         var qtyLabel = ElementBounds.Fixed(0, y + 4, 80, 24);
         var qtyBounds = ElementBounds.Fixed(85, y, 80, 28);
-        var giveBounds = ElementBounds.Fixed(width - 150, y, 150, 28);
+        var giveBounds = ElementBounds.Fixed(width - 120, y, 120, 28);
         // Follow is about a logged stack: the items inside one were never logged on their own
-        var followBounds = ElementBounds.Fixed(width - 270, y, 110, 28);
+        var followBounds = ElementBounds.Fixed(width - 220, y, 90, 28);
+        var searchBounds = ElementBounds.Fixed(width - 370, y, 140, 28);
         // The container's Follow follows the container itself (placed, broken, carried, placed again); it is only
         // given back if it was logged itself
         bool canFollow = containerSelected ? !inContent && followContainer != null : sel != null && !inContent && sel.Dto.Index >= 0;
@@ -303,6 +325,9 @@ public sealed class GuiDialogAuditStack : GuiDialogGeneric
                 .EndIf()
                 .AddIf(canFollow)
                     .AddSmallButton(Lang.Get("auditmanager:button-follow"), OnFollow, followBounds, EnumButtonStyle.Normal, "follow")
+                .EndIf()
+                .AddIf(SearchCode != null)
+                    .AddSmallButton(Lang.Get("auditmanager:button-addtosearch"), OnAddToSearch, searchBounds, EnumButtonStyle.Normal, "addtosearch")
                 .EndIf()
             .EndChildElements();
         SingleComposer = composer.Compose(focusFirstElement: false);
@@ -374,9 +399,7 @@ public sealed class GuiDialogAuditStack : GuiDialogGeneric
     }
 
     /// <summary>What the container slot is: the entity a row is about, or the container it happened in.</summary>
-    private string ContainerLabel() => Lang.Get(view != null && (view.EntityId != 0
-        || AuditActions.IsFight(view.Entry.Action))
-        ? "auditmanager:stack-entity" : "auditmanager:stack-containerslot");
+    private string ContainerLabel() => Lang.Get(IsAboutEntity ? "auditmanager:stack-entity" : "auditmanager:stack-containerslot");
 
     /// <summary>The unscaled height <paramref name="text"/> wraps to in a box <paramref name="width"/> wide.</summary>
     private double TextHeight(CairoFont font, string text, double width)
@@ -446,6 +469,13 @@ public sealed class GuiDialogAuditStack : GuiDialogGeneric
         }
         TryClose();
         follow(v, sel);
+        return true;
+    }
+
+    /// <summary>The window stays open, so more of the entry's items can be added.</summary>
+    private bool OnAddToSearch()
+    {
+        if (SearchCode is { } code) addToSearch(code);
         return true;
     }
 

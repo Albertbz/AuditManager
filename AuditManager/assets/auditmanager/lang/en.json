@@ -40,6 +40,7 @@
     "radius-n": "{0} blocks",
     "button-refresh": "Refresh",
     "button-give": "Give to me",
+    "button-addtosearch": "Add to search",
     "status-loading": "Loading...",
     "status-none": "No entries match.",
     "status-more": "{0} entries shown, scroll down for more",

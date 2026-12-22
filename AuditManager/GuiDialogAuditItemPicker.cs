@@ -403,10 +403,17 @@ public sealed class GuiDialogAuditItemPicker : GuiDialogGeneric
 
     private void SelectionChanged()
     {
+        RefreshSelection();
+        onChanged?.Invoke();
+    }
+
+    /// <summary>Shows the filter's items as they are now, after they changed here or elsewhere while the menu is open.</summary>
+    public void RefreshSelection()
+    {
+        if (!IsOpened()) return;
         RefreshResultBackgrounds();
         RefreshSelected();
         UpdateStatus();
-        onChanged?.Invoke();
     }
 
     // ---- Patterns ----

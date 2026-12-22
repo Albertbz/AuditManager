@@ -1014,7 +1014,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
 
     public void OnStackClicked(AuditEntryView view, StackView stack)
     {
-        stackDialog ??= new GuiDialogAuditStack(capi, sendGive, FollowStack);
+        stackDialog ??= new GuiDialogAuditStack(capi, sendGive, FollowStack, AddItemToSearch);
         // A stacked row's items are sums: open the entry the item came from, which can be given or followed
         if (view.Members != null)
         {
@@ -1483,6 +1483,31 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         itemPicker?.TryClose();
         OnItemsChanged();
         return true;
+    }
+
+    /// <summary>Adds an item to the item filter, next to what is already in it.</summary>
+    private void AddItemToSearch(string code)
+    {
+        if (!IsOpened()) return;
+        bool added = false;
+        if (!selectedItemCodes.Contains(code))
+        {
+            if (selectedItemCodes.Count >= AuditQueryRequest.MaxItemCodes)
+            {
+                capi.ShowChatMessage(Lang.Get("auditmanager:items-toomany", AuditQueryRequest.MaxItemCodes));
+                return;
+            }
+            selectedItemCodes.Add(code);
+            itemPicker?.RefreshSelection();
+            added = true;
+        }
+        // A trail ignores the filters: leave it, so the search shows (Back returns to the trail)
+        if (followMode == FollowModes.Trail)
+        {
+            ResetFollow();
+            RecomposeAndQuery();
+        }
+        else if (added) OnItemsChanged();
     }
 
     /// <summary>The item filter changed: update its summary and query once the clicks settle.</summary>
