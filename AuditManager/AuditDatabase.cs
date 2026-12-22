@@ -1470,7 +1470,9 @@ VALUES($ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $text, $d
         }
 
         upsertPlayer = conn.CreateCommand();
-        upsertPlayer.CommandText = "INSERT INTO players(uid, name) VALUES($uid, $name) ON CONFLICT(uid) DO UPDATE SET name = excluded.name RETURNING id";
+        // A uid as the name means the name isn't known: it never replaces a known one
+        upsertPlayer.CommandText = "INSERT INTO players(uid, name) VALUES($uid, $name)"
+            + " ON CONFLICT(uid) DO UPDATE SET name = CASE WHEN excluded.name = excluded.uid THEN name ELSE excluded.name END RETURNING id";
         upsertPlayer.Parameters.Add(new SqliteParameter("$uid", null));
         upsertPlayer.Parameters.Add(new SqliteParameter("$name", null));
 
@@ -1844,6 +1846,29 @@ WHERE e.ts BETWEEN $from AND $to AND e.id NOT BETWEEN $lo AND $hi";
         return map;
     }
 
+    /// <summary>Names the players stored with only their uid, from names by uid. Returns how many got one.</summary>
+    public int NameUnnamedPlayers(IReadOnlyDictionary<string, string> names)
+    {
+        var found = PlayerNames().Where(p => p.Key == p.Value && names.TryGetValue(p.Key, out var name) && !string.IsNullOrEmpty(name) && name != p.Key)
+            .Select(p => p.Key).ToList();
+        if (found.Count == 0) return 0;
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE players SET name = $name WHERE uid = $uid";
+        cmd.Parameters.Add(new SqliteParameter("$uid", null));
+        cmd.Parameters.Add(new SqliteParameter("$name", null));
+        foreach (string uid in found)
+        {
+            cmd.Parameters["$uid"].Value = uid;
+            cmd.Parameters["$name"].Value = names[uid];
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+        players.Clear();
+        return found.Count;
+    }
+
     private void WriteOne(AuditRecord r)
     {
         long id = WriteEntry(insertEntry, r, null)!.Value;
@@ -2113,8 +2138,9 @@ WHERE e.ts BETWEEN $from AND $to AND e.id NOT BETWEEN $lo AND $hi";
             if (string.IsNullOrEmpty(name)) return null;
             uid = "name:" + name;
         }
-        name ??= uid;
-        if (players.TryGetValue(uid, out var cached) && cached.Name == name) return cached.Id;
+        // The game has no name for a player who is offline; the uid stands in until it is known
+        if (string.IsNullOrEmpty(name)) name = uid;
+        if (players.TryGetValue(uid, out var cached) && (cached.Name == name || name == uid)) return cached.Id;
         upsertPlayer.Parameters["$uid"].Value = uid;
         upsertPlayer.Parameters["$name"].Value = name;
         long id = Convert.ToInt64(upsertPlayer.ExecuteScalar());

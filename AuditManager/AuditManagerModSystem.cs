@@ -290,7 +290,13 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
             db = new AuditDatabase(file);
             db.Initialize();
             queries = new AuditQueryService(db, config, Mod.Logger);
-            writer!.Start(db);
+            var names = LastKnownNames();
+            writer!.EnqueueMaintenance(w =>
+            {
+                int named = w.NameUnnamedPlayers(names);
+                if (named > 0) Mod.Logger.Notification("Restored the names of {0} players stored with only their uid.", named);
+            });
+            writer.Start(db);
             Mod.Logger.Notification("Audit database: {0}", db.FilePath);
         }
         catch (Exception e)
@@ -298,6 +304,17 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
             Mod.Logger.Error("Failed to open the audit database, nothing will be recorded: {0}", e);
             db = null;
         }
+    }
+
+    /// <summary>The server's last known name of every player who has been on it, by uid.</summary>
+    private Dictionary<string, string> LastKnownNames()
+    {
+        var names = new Dictionary<string, string>();
+        foreach (var kv in sapi!.PlayerData.PlayerDataByUid)
+        {
+            if (!string.IsNullOrEmpty(kv.Value?.LastKnownPlayername)) names[kv.Key] = kv.Value.LastKnownPlayername;
+        }
+        return names;
     }
 
     /// <summary>ModData/AuditManager/&lt;savegame id&gt;, created if missing.</summary>
@@ -560,11 +577,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         foreach (var b in world.Blocks) if (b?.Code != null && b.Id != 0) blocks[b.Code.ToString()] = b;
         var items = new Dictionary<string, Item>();
         foreach (var i in world.Items) if (i?.Code != null && i.Id != 0) items[i.Code.ToString()] = i;
-        var names = new Dictionary<string, string>();
-        foreach (var kv in sapi.PlayerData.PlayerDataByUid)
-        {
-            if (!string.IsNullOrEmpty(kv.Value?.LastKnownPlayername)) names[kv.Key] = kv.Value.LastKnownPlayername;
-        }
+        var names = LastKnownNames();
 
         string callerUid = caller.Player?.PlayerUID ?? "";
         void Report(string message) => sapi.Event.EnqueueMainThreadTask(() =>

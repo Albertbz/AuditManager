@@ -68,6 +68,8 @@ internal sealed class CaptureMounts : IDisposable
             // Dragged, stowed or downed with the Downed mod: rows of their own, also with this capture off
             if (action == AuditActions.EntityMount ? CaptureDowned.OnMounted(ep, seat) : CaptureDowned.OnUnmounted(ep, seat)) return;
             if (!config.CaptureMounts) return;
+            // A loading bed puts whoever left the game in it back in, also while they are offline: nobody did that
+            if (player.ConnectionState == EnumClientState.Offline) return;
             var record = AuditRecord.Create(action).By(player);
             Entity? mountEntity = seat.MountSupplier?.OnEntity ?? seat.Entity;
             if (mountEntity != null)

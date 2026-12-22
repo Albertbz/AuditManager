@@ -94,6 +94,7 @@ static class Program
         TestRenamedActions();
         TestCommonItem();
         TestWriter();
+        TestPlayerNames();
         TestLogParsing();
         TestTranslatedLogLines();
         TestDiskSpace();
@@ -1557,6 +1558,35 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         var added = db.LoggedStackCodes(121);
         Check(added.From == 121 && added.Codes.SequenceEqual(new[] { "game:ingot-gold" }), "a code stored later is sent on its own");
         Check(db.LoggedStackCodes(500).From == 0, "a client knowing more codes than there are gets the whole list");
+    }
+
+    /// <summary>A record without the player's name (they are offline) keeps the name already stored, and lost names come back.</summary>
+    static void TestPlayerNames()
+    {
+        var db = new AuditDatabase(TempDb());
+        db.Initialize();
+        using (var w = db.OpenWriter())
+        {
+            w.Write(new[] { Rec("x", "u1", "Alice", 1), Rec("x", "u1", null, 2), Rec("x", "u1", "u1", 3), Rec("x", "u2", null, 4) });
+            Check(w.PlayerNames()["u1"] == "Alice", "a record without a name keeps the player's stored name");
+            Check(w.PlayerNames()["u2"] == "u2", "a player never named is stored by uid");
+        }
+        // A new writer has nothing cached, like after a server restart
+        using (var w = db.OpenWriter())
+        {
+            w.Write(new[] { Rec("x", "u1", null, 5) });
+            Check(w.PlayerNames()["u1"] == "Alice", "the stored name is also kept after a restart");
+            w.Write(new[] { Rec("x", "u1", "Alicia", 6) });
+            Check(w.PlayerNames()["u1"] == "Alicia", "a renamed player gets the new name");
+            w.Write(new[] { Rec("x", "u3", null, 7), Rec("x", "u3", "Carol", 8) });
+            Check(w.PlayerNames()["u3"] == "Carol", "a player stored by uid gets their name once it is known");
+
+            var names = new Dictionary<string, string> { ["u1"] = "Old", ["u2"] = "Bob", ["u9"] = "Nobody" };
+            Check(w.NameUnnamedPlayers(names) == 1 && w.PlayerNames()["u2"] == "Bob", "a lost name is restored");
+            Check(w.PlayerNames()["u1"] == "Alicia" && !w.PlayerNames().ContainsKey("u9"), "restoring names leaves the other players alone");
+            w.Write(new[] { Rec("x", "u2", null, 9) });
+            Check(w.PlayerNames()["u2"] == "Bob" && w.NameUnnamedPlayers(names) == 0, "a restored name stays");
+        }
     }
 
     static void TestWriter()
