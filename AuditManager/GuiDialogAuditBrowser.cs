@@ -2059,7 +2059,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         // Building with more than one action or block: the blocks themselves become the items, broken ones out (−) and
         // placed ones in (+), since there is no one block to show in the container column
         bool blocksAsItems = family == RowStacking.BuildingFamily
-            && (mixed || members.Any(m => m.Container?.Dto.Code != newest.Container?.Dto.Code || m.Replaced?.Dto.Code != newest.Replaced?.Dto.Code));
+            && (mixed || members.Any(m => m.Container?.ItemKey != newest.Container?.ItemKey || m.Replaced?.ItemKey != newest.Replaced?.ItemKey));
         if (blocksAsItems)
         {
             head.Container = null;
@@ -2069,11 +2069,11 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         bool explosion = family == RowStacking.ExplosionFamily;
         if (explosion) head.Container = members.FirstOrDefault(m => m.Entry.Action == AuditActions.Explosion && m.Container != null)?.Container;
 
-        // Items summed by what they are and which way they went. Each sum opens the first row it came from.
-        var sums = new Dictionary<(string Code, int Role), StackView>();
+        // Items summed by what they are (not just their code: two parchments can say different things) and which way they went. Each sum opens the first row it came from.
+        var sums = new Dictionary<((string Code, long? Fingerprint, string? Name) Item, int Role), StackView>();
         void Add(AuditEntryView m, StackView s, int role)
         {
-            var key = (s.Dto.Code, role);
+            var key = (s.ItemKey, role);
             int qty = s.Dto.Quantity > 0 ? s.Dto.Quantity : s.Stack?.StackSize ?? 1;
             if (sums.TryGetValue(key, out var sum))
             {

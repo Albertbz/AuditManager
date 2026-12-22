@@ -1055,6 +1055,16 @@ INSERT INTO actions(id, code) VALUES(1, 'block.break'), (2, 'block.place');";
         // No actor: never stacks
         var nobody = new List<AuditEntryDto> { new() { Action = AuditActions.BlockBreak, TimestampMs = 2, Target = "x" }, new() { Action = AuditActions.BlockBreak, TimestampMs = 1, Target = "x" } };
         Check(RowStacking.Group(nobody).Count == 2, "stacking: rows without a player never stack");
+
+        // Items of a stacked row count as one only when they are the same item, not just the same code
+        static AuditStackDto Parchment(Action<Vintagestory.API.Datastructures.ITreeAttribute> attrs)
+            => new() { Class = (int)EnumItemClass.Item, Code = "game:paper-parchment", Quantity = 1, Bytes = StackBytes(attrs) };
+        var deed = RowStacking.ItemKey(Parchment(a => a.SetString("title", "Deed")), "Deed");
+        Check(deed == RowStacking.ItemKey(Parchment(a => a.SetString("title", "Deed")), "Deed"), "stacking: identical items are counted together");
+        Check(deed != RowStacking.ItemKey(Parchment(a => a.SetString("title", "Will")), "Will"), "stacking: parchments with different titles are different items");
+        Check(deed != RowStacking.ItemKey(Parchment(a => { a.SetString("title", "Deed"); a.SetString("text", "x"); }), "Deed"), "stacking: the same title with another text is a different item");
+        Check(RowStacking.ItemKey(Parchment(a => a.SetInt("durability", 5)), "Axe") == RowStacking.ItemKey(Parchment(a => a.SetInt("durability", 9)), "Axe"), "stacking: wear doesn't make a different item");
+        Check(RowStacking.ItemKey(Parchment(_ => { }), "Crock of stew") != RowStacking.ItemKey(Parchment(_ => { }), "Crock of soup"), "stacking: a different shown name is a different item");
     }
 
     static void TestStackAttributes()

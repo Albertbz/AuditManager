@@ -105,6 +105,14 @@ public static class RowStacking
         return false;
     }
 
+    /// <summary>
+    /// What makes two items of a stacked row the same, so they are counted as one: the code, the data (what
+    /// <see cref="StackFingerprint"/> goes by, so wear and temperature don't matter) and the shown name. Two parchments
+    /// with different titles are two items. The name also tells apart what the fingerprint leaves out, where it shows.
+    /// </summary>
+    public static (string Code, long? Fingerprint, string? Name) ItemKey(AuditStackDto stack, string? name)
+        => (stack.Code, StackFingerprint.FromBytes(stack.Bytes, stack.Class, stack.Code), name);
+
     private static string FirstWord(string? text)
     {
         if (string.IsNullOrEmpty(text)) return "";

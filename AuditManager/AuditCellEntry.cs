@@ -75,6 +75,9 @@ public sealed class StackView
     public string? Name;
     /// <summary>Its name, or null when its collectible doesn't exist in this world.</summary>
     public string? DisplayName => Name ?? Stack?.GetName();
+    private (string Code, long? Fingerprint, string? Name)? itemKey;
+    /// <summary>What it is counted by in a stacked row (see <see cref="RowStacking.ItemKey"/>). Kept: the list is rebuilt often, and this reads the whole stack.</summary>
+    public (string Code, long? Fingerprint, string? Name) ItemKey => itemKey ??= RowStacking.ItemKey(Dto, DisplayName);
     /// <summary>
     /// On a stacked row's summed item: the row and stack it was summed from first, so a click opens a real entry
     /// (giving and following need one). Null on a row's own stacks.
