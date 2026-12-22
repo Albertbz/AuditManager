@@ -183,6 +183,294 @@ timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, data_blob BLOB NOT NULL, entity_sn
 
         var again = RunImport(db, source, Mapper(source), cutoff);
         check(again.Written == 0 && db.CountEntries() == 9, "running the import again adds nothing");
+
+        TestDuplicates(check, tempDb);
+    }
+
+    /// <summary>Both mods logging at once: what the audit log already has is not imported.</summary>
+    static void TestDuplicates(Action<bool, string> check, Func<string> tempDb)
+    {
+        long t = DateTimeOffset.UtcNow.AddHours(-1).ToUnixTimeMilliseconds();
+        AuditRecord R(string action, long ms, int x, int y, int z, string? target, string uid = "uid-alice")
+        {
+            var r = AuditRecord.Create(action).By(uid, uid).At(x, y, z).WithTarget(target);
+            r.TimestampMs = t + ms;
+            return r;
+        }
+        AuditStackData S(AuditStackRole role, string code, int qty) => new() { Role = role, Code = code, Quantity = qty };
+        const string Chest = "game:chest-east", Stick = "game:stick", Flint = "game:flint", Rock = "game:rock-granite";
+
+        // The live entries, then the source's: how many of those are left
+        int Left(AuditRecord[] live, params AuditRecord[] source)
+        {
+            var db = new AuditDatabase(tempDb());
+            db.Initialize();
+            using var w = db.OpenWriter();
+            w.Write(live);
+            var batch = source.Select((r, i) => (-1000L + i, r)).ToList();
+            int removed = new ImportDuplicates(w, -5000, -1).Remove(batch);
+            if (removed + batch.Count != source.Length) throw new Exception("FAIL: removed count");
+            return batch.Count;
+        }
+
+        AuditRecord Break(long ms, int x = 5, string uid = "uid-alice") => R(AuditActions.BlockBreak, ms, x, 6, 7, Rock, uid);
+        check(Left(new[] { Break(0) }, Break(900)) == 0, "a block break captured live is not imported");
+        check(Left(new[] { Break(0) }, Break(900), Break(1500)) == 1, "one live entry hides only one imported event");
+        check(Left(new[] { Break(0) }, Break(0, x: 6), Break(0, uid: "uid-bob"), Break(60_000), R(AuditActions.BlockPlace, 0, 5, 6, 7, Rock), R(AuditActions.BlockBreak, 0, 5, 6, 7, "game:dirt")) == 5,
+            "another place, player, time, action or block is another event");
+        check(Left(new[] { R(AuditActions.BlockPlace, 0, 5, 6, 7, "game:sign-west").Stack(S(AuditStackRole.Placed, "game:sign-north", 1)) },
+            R(AuditActions.BlockPlace, 50, 5, 6, 7, "game:sign-north")) == 0, "a placed block matches by the item it was placed with too");
+
+        // A visit to a chest: a live row per move, one event in the source
+        AuditRecord Put(long ms, int x, params (string Code, int Qty)[] items)
+        {
+            var r = R(AuditActions.InventoryPut, ms, x, 6, 7, Chest);
+            foreach (var (code, qty) in items) r.Stack(S(AuditStackRole.Put, code, qty));
+            return r;
+        }
+        var moves = new[] { Put(0, 5, (Stick, 10)), Put(20_000, 5, (Flint, 3)), Put(30_000, 5, (Stick, 5)) };
+        check(Left(moves, Put(40_000, 5, (Stick, 15), (Flint, 3))) == 0, "a container visit logged as one event matches the live moves");
+        check(Left(moves, Put(40_000, 5, (Stick, 16), (Flint, 3))) == 1, "an event only partly in the log is imported whole");
+        check(Left(moves, Put(40_000, 5, (Stick, 16)), Put(41_000, 5, (Stick, 15))) == 1, "an event that didn't match uses nothing up, and the one after it does");
+        check(Left(moves, Put(40_000, 5, (Stick, 15)), Put(41_000, 5, (Stick, 1))) == 1, "items already matched don't cover another event");
+        check(Left(moves, Put(40_000, 9, (Stick, 5))) == 1, "another container is not matched");
+        check(Left(moves, R(AuditActions.InventoryTake, 40_000, 5, 6, 7, Chest).Stack(S(AuditStackRole.Taken, Stick, 5))) == 1, "a take is not matched by a put");
+
+        // Entities, wherever they were
+        AuditRecord Mount(long ms, int x, long id) => R(AuditActions.EntityMount, ms, x, 6, 7, "game:boat-raft").WithData("entityid", id);
+        check(Left(new[] { Mount(0, 5, 77) }, Mount(300, 40, 77)) == 0 && Left(new[] { Mount(0, 5, 77) }, Mount(300, 5, 78)) == 1, "entities match by their id");
+        var saddle = R(AuditActions.InventoryPut, 0, 5, 6, 7, "game:boat").WithData("entityid", 77).Stack(S(AuditStackRole.Put, Stick, 4));
+        check(Left(new[] { saddle }, R(AuditActions.InventoryPut, 60_000, 90, 6, 7, "game:boat").WithData("entityid", 77).Stack(S(AuditStackRole.Put, Stick, 4))) == 0, "a container on an entity matches wherever it moved");
+        check(Left(new[] { R(AuditActions.PlayerKill, 0, 5, 6, 7, "Bob").WithData("entityid", -9) }, R(AuditActions.PlayerKill, 100, 5, 6, 8, "game:player").WithData("entityid", 5)) == 0,
+            "a player kill matches though the source doesn't say who");
+
+        check(Left(new[] { R(AuditActions.EntityKill, 0, 5, 6, 7, "game:player") }, R(AuditActions.PlayerKill, 0, 5, 6, 7, "game:player")) == 0
+            && Left(new[] { R(AuditActions.EntityKill, 0, 5, 6, 7, "game:wolf") }, R(AuditActions.PlayerKill, 0, 5, 6, 7, "game:player")) == 1,
+            "a player kill from an older import, stored as a killed entity, matches");
+
+        // Pickups are added up live, and a death's drops are on the death's row
+        AuditRecord Item(string action, AuditStackRole role, long ms, int x, int qty) => R(action, ms, x, 6, 7, Stick).Stack(S(role, Stick, qty));
+        check(Left(new[] { Item(AuditActions.ItemPickup, AuditStackRole.PickedUp, 400, 5, 6) },
+            Item(AuditActions.ItemPickup, AuditStackRole.PickedUp, 0, 7, 2), Item(AuditActions.ItemPickup, AuditStackRole.PickedUp, 100, 6, 4), Item(AuditActions.ItemPickup, AuditStackRole.PickedUp, 200, 6, 1)) == 1,
+            "pickups added up in one live row match each of theirs, up to what it has");
+        check(Left(new[] { Item(AuditActions.PlayerDeath, AuditStackRole.Contents, 0, 5, 6) }, Item(AuditActions.ItemDrop, AuditStackRole.Dropped, 100, 5, 6)) == 0, "drops of a death match the death's row");
+
+        // What a live row covered is remembered from one batch to the next
+        {
+            var db = new AuditDatabase(tempDb());
+            db.Initialize();
+            using var w = db.OpenWriter();
+            w.Write(new[] { Break(0) });
+            var dup = new ImportDuplicates(w, -5000, -1);
+            var one = new List<(long, AuditRecord)> { (-1000, Break(100)) };
+            var two = new List<(long, AuditRecord)> { (-999, Break(200)) };
+            check(dup.Remove(one) == 1 && dup.Remove(two) == 0, "a live entry matched in one batch is not matched again in the next");
+        }
+
+        // End to end: a file imported before, seen as another file
+        {
+            string source = MakeSource(tempDb());
+            long cutoff = DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeMilliseconds();
+            var db = new AuditDatabase(tempDb());
+            db.Initialize();
+            RunImport(db, source, Mapper(source), cutoff);
+            // The oldest event trimmed off since: the file looks like another one
+            using (var c = new SqliteConnection("Data Source=" + source))
+            {
+                c.Open();
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "DELETE FROM event_logs WHERE id = 1; UPDATE event_logs SET timestamp = strftime('%Y-%m-%d %H:%M:%f', timestamp, '+0.5 seconds') WHERE id = 2;";
+                cmd.ExecuteNonQuery();
+            }
+            var imp = RunImport(db, source, Mapper(source), cutoff);
+            check(imp.Written == 0 && imp.Duplicates == 7 && db.CountEntries() == 8 && imp.Progress().Contains("7 already in the audit log"),
+                $"a trimmed copy of an imported file adds nothing ({imp.Progress()})");
+        }
+    }
+
+    /// <summary>Matches the imported entries of a copy of a real database against themselves, for timing: all must be found.</summary>
+    public static void RunDuplicates(string copy, int max)
+    {
+        using var conn = new SqliteConnection("Data Source=" + copy + ";Mode=ReadOnly");
+        conn.Open();
+        using var w = new AuditDatabase(copy).OpenWriter();
+        var dup = new ImportDuplicates(w, 0, 0);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"SELECT e.id, e.ts, p.uid, a.code, t.value, e.x, e.y, e.z, e.entity_id, s.role, c.code, s.qty
+FROM (SELECT * FROM entries WHERE id < 0 ORDER BY id LIMIT $max) e JOIN players p ON p.id = e.actor_id JOIN actions a ON a.id = e.action_id
+LEFT JOIN targets t ON t.id = e.target_id LEFT JOIN stacks s ON s.entry_id = e.id LEFT JOIN codes c ON c.id = s.code_id ORDER BY e.id";
+        cmd.Parameters.AddWithValue("$max", max);
+        var batch = new List<(long Id, AuditRecord Record)>();
+        long total = 0, found = 0;
+        var worst = TimeSpan.Zero;
+        var spent = new Stopwatch();
+        void Flush()
+        {
+            total += batch.Count;
+            var before = spent.Elapsed;
+            spent.Start();
+            found += dup.Remove(batch);
+            spent.Stop();
+            if (spent.Elapsed - before > worst) worst = spent.Elapsed - before;
+            foreach (var g in batch.Take(3)) Console.WriteLine($"  not found: {g.Id} {g.Record.Action} {g.Record.Target}");
+            batch.Clear();
+        }
+        using (var r = cmd.ExecuteReader())
+        {
+            while (r.Read())
+            {
+                long id = r.GetInt64(0);
+                if (batch.Count == 0 || batch[^1].Id != id)
+                {
+                    if (batch.Count >= 2000) Flush();
+                    var rec = AuditRecord.Create(r.GetString(3)).By(r.GetString(2), "").At(r.GetInt32(5), r.GetInt32(6), r.GetInt32(7)).WithTarget(r.IsDBNull(4) ? null : r.GetString(4));
+                    rec.TimestampMs = r.GetInt64(1);
+                    if (!r.IsDBNull(8)) rec.WithData("entityid", r.GetInt64(8));
+                    batch.Add((id, rec));
+                }
+                if (!r.IsDBNull(9)) batch[^1].Record.Stack(new AuditStackData { Role = (AuditStackRole)r.GetInt32(9), Code = r.GetString(10), Quantity = r.GetInt32(11) });
+            }
+        }
+        Flush();
+        Console.WriteLine($"{found:N0} of {total:N0} found in {spent.Elapsed.TotalSeconds:0.0} s, slowest batch {worst.TotalMilliseconds:0} ms");
+    }
+
+    /// <summary>
+    /// Both mods logging at once, made from a real file: its events become the rows the live capture would have written
+    /// (a container visit in moves, pickups added up, slightly other times), some left out, and the file is then
+    /// imported on top. Every event with live rows must be skipped and every other one imported.
+    /// </summary>
+    public static void RunOverlap(string source, double missing, Func<string> tempDb)
+    {
+        var mapper = new EventLogsMapper(new Dictionary<string, Block>(), new Dictionary<string, Item>(), null, new Dictionary<string, string>());
+        var random = new Random(1);
+        var live = new List<AuditRecord>();
+        var pending = new Dictionary<(string, string), AuditRecord>();
+        long captured = 0, left = 0;
+        var leftOut = new Dictionary<string, int>();
+        using (var conn = new SqliteConnection("Data Source=" + source + ";Mode=ReadOnly"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT id, log_type, player_uid, timestamp, data_blob, entity_snapshot FROM event_logs ORDER BY id";
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                var e = EventLogsFormat.Decode(r.GetInt64(0), r.GetInt32(1), r.GetString(2), EventLogsFormat.ParseTimestamp(r.GetString(3), 0), (byte[])r.GetValue(4), null);
+                foreach (var rec in mapper.Map(e).Take(2).ToList())
+                {
+                    if (random.NextDouble() < missing)
+                    {
+                        left++;
+                        leftOut[rec.Action] = leftOut.GetValueOrDefault(rec.Action) + 1;
+                        continue;
+                    }
+                    captured++;
+                    rec.WithExtra(null);
+                    long ts = rec.TimestampMs;
+                    rec.TimestampMs += random.Next(-300, 301);
+                    if (AuditActions.IsTake(rec.Action) || AuditActions.IsPut(rec.Action))
+                    {
+                        // A move per item, some in two, over up to a minute before the visit was logged
+                        foreach (var s in rec.Stacks.Where(s => s.Role != AuditStackRole.Container))
+                        {
+                            int first = s.Quantity > 1 && random.Next(3) == 0 ? random.Next(1, s.Quantity) : s.Quantity;
+                            foreach (int q in new[] { first, s.Quantity - first })
+                            {
+                                if (q <= 0) continue;
+                                var move = AuditRecord.Create(rec.Action).By(rec.ActorUid, "").At(rec.X, rec.Y, rec.Z).WithTarget(rec.Target).Qty(q)
+                                    .Stack(new AuditStackData { Role = s.Role, Class = s.Class, Code = s.Code, Quantity = q });
+                                move.Data = rec.Data;
+                                move.TimestampMs = ts - random.Next(0, 60_000);
+                                live.Add(move);
+                            }
+                        }
+                    }
+                    else if (rec.Action is AuditActions.ItemPickup or AuditActions.ItemDrop)
+                    {
+                        if (pending.TryGetValue((rec.ActorUid!, rec.Action), out var sum) && Math.Abs(ts - sum.TimestampMs) < 500 && Math.Abs(sum.X - rec.X) <= 3 && Math.Abs(sum.Y - rec.Y) <= 3 && Math.Abs(sum.Z - rec.Z) <= 3)
+                            sum.Stack(rec.Stacks[0]);
+                        else live.Add(pending[(rec.ActorUid!, rec.Action)] = rec);
+                    }
+                    else live.Add(rec);
+                }
+            }
+        }
+        var db = new AuditDatabase(tempDb());
+        db.Initialize();
+        using (var w = db.OpenWriter())
+        {
+            live = live.OrderBy(l => l.TimestampMs).ToList();
+            for (int i = 0; i < live.Count; i += 5000) w.Write(live.GetRange(i, Math.Min(5000, live.Count - i)));
+        }
+        var sw = Stopwatch.StartNew();
+        var imp = RunImport(db, source, mapper, long.MinValue);
+        Console.WriteLine($"{imp.Progress()} in {sw.Elapsed.TotalSeconds:0.0} s");
+        Console.WriteLine($"{live.Count:N0} live rows for {captured:N0} events: {imp.Duplicates:N0} skipped. {left:N0} events only in the file: {imp.Written:N0} imported.");
+        using (var conn = new SqliteConnection("Data Source=" + db.FilePath + ";Mode=ReadOnly"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT a.code, COUNT(*) FROM entries e JOIN actions a ON a.id = e.action_id WHERE e.id < 0 GROUP BY 1";
+            using var r = cmd.ExecuteReader();
+            var got = new Dictionary<string, int>();
+            while (r.Read()) got[r.GetString(0)] = r.GetInt32(1);
+            foreach (string action in got.Keys.Union(leftOut.Keys).OrderBy(k => k))
+                Console.WriteLine($"  {action,-16} only in the file {leftOut.GetValueOrDefault(action),7:N0}, imported {got.GetValueOrDefault(action),7:N0}");
+        }
+        SqliteConnection.ClearAllPools();
+        File.Delete(db.FilePath);
+    }
+
+    /// <summary>Imports a real file into a copy of a database that has its events from an earlier import, as if it were another file.</summary>
+    public static void RunAgain(string source, string copy)
+    {
+        var db = new AuditDatabase(copy);
+        db.Initialize();
+        long cutoff, earlierLast;
+        using (var conn = new SqliteConnection("Data Source=" + copy))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            // The earlier import gets another key. Events older than what it kept are passed over at once
+            cmd.CommandText = "SELECT key FROM meta WHERE key LIKE 'import:eventlogs:%:base' LIMIT 1";
+            string key = ((string)cmd.ExecuteScalar()!)[..^":base".Length];
+            cmd.CommandText = $"SELECT value + 0 FROM meta WHERE key = '{key}:last'";
+            earlierLast = (long)cmd.ExecuteScalar()!;
+            cmd.CommandText = "SELECT MIN(ts) FROM entries WHERE id < 0";
+            cutoff = (long)cmd.ExecuteScalar()!;
+            cmd.CommandText = $@"UPDATE meta SET key = replace(key, '{key}', 'import:earlier') WHERE key LIKE '{key}%';
+INSERT INTO meta SELECT '{key}:last', ((SELECT MIN(id) FROM entries) - value) / 2 - 1 FROM meta WHERE key = 'import:earlier:base';
+INSERT INTO meta SELECT '{key}:reserved', value FROM meta WHERE key = 'import:earlier:reserved';
+INSERT INTO meta SELECT '{key}:base', (SELECT MIN(id) FROM entries) - 2 - 2 * value FROM meta WHERE key = 'import:earlier:reserved';";
+            cmd.ExecuteNonQuery();
+        }
+        long before = db.CountEntries();
+        var mapper = new EventLogsMapper(new Dictionary<string, Block>(), new Dictionary<string, Item>(), null, new Dictionary<string, string>());
+        var sw = Stopwatch.StartNew();
+        var imp = new EventLogsImporter(db, mapper, source, cutoff, 0, new NullLogger(), msg => Console.WriteLine($"[{sw.Elapsed:mm\\:ss}] {msg}"));
+        imp.Start();
+        bool past = false;
+        while (imp.Running)
+        {
+            if (!past && imp.LastSourceId >= earlierLast)
+            {
+                past = true;
+                Console.WriteLine($"[{sw.Elapsed:mm\\:ss}] Past the end of the earlier import: {imp.Progress()}");
+            }
+            // The file may have grown since: some new events are enough
+            if (imp.LastSourceId >= earlierLast + 200_000) imp.Cancel();
+            Thread.Sleep(1);
+        }
+        Console.WriteLine($"{before:N0} entries before, {db.CountEntries():N0} after");
+        using var c = new SqliteConnection("Data Source=" + copy + ";Mode=ReadOnly");
+        c.Open();
+        using var q = c.CreateCommand();
+        q.CommandText = @"SELECT a.code, e.id, e.ts, t.value, e.x, e.y, e.z, (SELECT group_concat(s.role || ':' || c.code || ' x' || s.qty, ', ') FROM stacks s JOIN codes c ON c.id = s.code_id WHERE s.entry_id = e.id)
+FROM entries e JOIN actions a ON a.id = e.action_id LEFT JOIN targets t ON t.id = e.target_id
+WHERE e.id < (SELECT value + 0 FROM meta WHERE key = 'import:earlier:base') ORDER BY e.id LIMIT 8";
+        using var r = q.ExecuteReader();
+        while (r.Read()) Console.WriteLine("  imported again: " + string.Join(" | ", Enumerable.Range(0, r.FieldCount).Select(i => r.GetValue(i))));
     }
 
     /// <summary>Full import of a real file into a throwaway database, for timing and a sanity check.</summary>

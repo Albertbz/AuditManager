@@ -14,7 +14,8 @@ namespace AuditManager.Import;
 /// Imported entries get fixed ids below every existing entry (the source is older than what we captured), so the
 /// browser's newest-first order stays right: id = base + 2 * sourceId (+1 for the second record of a container event).
 /// The base and the last imported source id are kept in the meta table, so an interrupted import resumes where it
-/// stopped, and running it again never duplicates anything.
+/// stopped, and running it again never duplicates anything. Events that are already stored under other ids, because
+/// both mods were logging at the time, are skipped (<see cref="ImportDuplicates"/>).
 /// </para>
 /// </summary>
 public sealed class EventLogsImporter
@@ -37,6 +38,8 @@ public sealed class EventLogsImporter
     public long LastSourceId { get; private set; }
     public long Written { get; private set; }
     public long AlreadyImported { get; private set; }
+    /// <summary>Entries left out because the same event is already stored, captured live or by another import.</summary>
+    public long Duplicates { get; private set; }
     public long TooOld { get; private set; }
     public long Failed { get; private set; }
     public long Unreadable { get; private set; }
@@ -70,6 +73,7 @@ public sealed class EventLogsImporter
         double pct = MaxSourceId > 0 ? 100.0 * LastSourceId / MaxSourceId : 0;
         return $"{FileName}: {pct:0.0}% ({LastSourceId:N0} / {MaxSourceId:N0} source events), {Written:N0} entries written"
             + (AlreadyImported > 0 ? $", {AlreadyImported:N0} already imported" : "")
+            + (Duplicates > 0 ? $", {Duplicates:N0} already in the audit log skipped" : "")
             + (TooOld > 0 ? $", {TooOld:N0} older than the retention period skipped" : "")
             + (Failed > 0 ? $", {Failed:N0} could not be converted (first error: {FirstError})" : "")
             + (Unreadable > 0 ? $", {Unreadable:N0} unreadable (damaged file)" : "");
@@ -118,12 +122,12 @@ public sealed class EventLogsImporter
         using var dest = db.OpenWriter();
         // The first event's time identifies the source database, whatever the file is called
         string key = "import:eventlogs:" + first;
-        long baseId;
+        long baseId, reserved;
         if (long.TryParse(dest.GetMeta(key + ":base"), out long storedBase))
         {
             baseId = storedBase;
             if (long.TryParse(dest.GetMeta(key + ":last"), out long last)) LastSourceId = last;
-            long reserved = long.TryParse(dest.GetMeta(key + ":reserved"), out long r) ? r : MaxSourceId;
+            reserved = long.TryParse(dest.GetMeta(key + ":reserved"), out long r) ? r : MaxSourceId;
             if (MaxSourceId > reserved)
             {
                 report($"{FileName} has grown past the id range reserved when it was first imported; import it as a new copy is not supported.");
@@ -134,13 +138,14 @@ public sealed class EventLogsImporter
         else
         {
             long min = dest.MinEntryId() ?? 1;
-            long reserved = MaxSourceId + Headroom;
+            reserved = MaxSourceId + Headroom;
             baseId = Math.Min(min, 1) - 2 - 2 * reserved;
             dest.SetMeta(key + ":base", baseId.ToString());
             dest.SetMeta(key + ":reserved", reserved.ToString());
             dest.SetMeta(key + ":file", FileName);
         }
 
+        var duplicates = new ImportDuplicates(dest, baseId, baseId + 2 * reserved + 1);
         var lastReport = Stopwatch.StartNew();
         var batch = new List<(long, AuditRecord)>(BatchSize * 2);
         while (LastSourceId < MaxSourceId)
@@ -154,6 +159,7 @@ public sealed class EventLogsImporter
             long from = LastSourceId + 1, to = Math.Min(MaxSourceId, LastSourceId + BatchSize);
             batch.Clear();
             ReadRange(source, from, to, baseId, batch);
+            Duplicates += duplicates.Remove(batch);
             int added = dest.WriteImported(batch, key + ":last", to.ToString());
             Written += added;
             AlreadyImported += batch.Count - added;

@@ -70,6 +70,7 @@ The file is read-only and imported on a background thread, in batches, so the se
 - Block breaks and places, kills, mounting and dismounting (boats, sleds, carts), item drops and pickups, and container takes and puts become the same actions the live capture records, with full stacks and container icons. Block entity data and entity snapshots are kept in `entries.extra`.
 - Player names are looked up from the server's player data, since the file only has uids. Items from mods that are no longer installed are kept by code and shown as unknown.
 - Imported entries get ids below every existing entry, so they sort as older. Progress is saved after each batch: running the same command again resumes, and nothing is imported twice.
+- If both mods were logging at the same time, events AuditManager already has are skipped and counted. An event counts as the same when the same player did the same thing to the same block, entity or items, at the same place, within 5 seconds. Items put in or taken from a container are compared over 3 minutes either way, since the other mod logs a whole visit as one event. An event that is only partly in the audit log is imported whole.
 - Events older than the retention period are skipped, since retention would delete them straight away. Raise `RetentionDays` first to keep more.
 - Timestamps are read as UTC. If the file was written in local time, set `ImportUtcOffsetHours` in the config.
 - Damaged rows (for example from copying the file while the server was writing to it) are skipped and counted.

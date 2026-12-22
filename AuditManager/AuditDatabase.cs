@@ -747,8 +747,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
                     Y = reader.GetInt32(8),
                     Z = reader.GetInt32(9),
                     Target = reader.IsDBNull(10) ? null : reader.GetString(10),
-                    Quantity = reader.GetInt32(11),
-                    Text = reader.IsDBNull(12) ? null : reader.GetString(12),
+                        Text = reader.IsDBNull(12) ? null : reader.GetString(12),
                     DataJson = reader.IsDBNull(13) ? null : reader.GetString(13),
                 };
                 response.Entries.Add(e);
@@ -1147,8 +1146,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
                     Y = reader.GetInt32(8),
                     Z = reader.GetInt32(9),
                     Target = reader.IsDBNull(10) ? null : reader.GetString(10),
-                    Quantity = reader.GetInt32(11),
-                    Text = reader.IsDBNull(12) ? null : reader.GetString(12),
+                        Text = reader.IsDBNull(12) ? null : reader.GetString(12),
                     DataJson = reader.IsDBNull(13) ? null : reader.GetString(13),
                 };
                 byId[e.Id] = e;
@@ -1768,6 +1766,60 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
         AuditDatabase.Exec(conn, "VACUUM;");
         // A reader still on the old pages keeps part of the log until it finishes: then the next checkpoint takes it
         AuditDatabase.Exec(conn, "PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
+    /// <summary>
+    /// The entries by players in a time window, with the stacks an import can match (see <see cref="Import.ImportDuplicates"/>),
+    /// except those with an id from <paramref name="exceptLo"/> to <paramref name="exceptHi"/>.
+    /// </summary>
+    internal List<Import.ImportDuplicates.Stored> StoredAround(long fromMs, long toMs, long exceptLo, long exceptHi)
+    {
+        var found = new Dictionary<long, Import.ImportDuplicates.Stored>();
+        using var cmd = conn.CreateCommand();
+        // Rows the backfills haven't moved yet still have their target and codes in place
+        cmd.CommandText = $@"SELECT e.id, e.ts, p.uid, a.code, IFNULL(t.value, e.target), e.x, e.y, e.z, e.entity_id, s.role, IFNULL(c.code, s.code), s.qty
+FROM entries e INDEXED BY ix_entries_ts
+CROSS JOIN players p ON p.id = e.actor_id
+CROSS JOIN actions a ON a.id = e.action_id
+LEFT JOIN targets t ON t.id = e.target_id
+LEFT JOIN stacks s ON s.entry_id = e.id AND (s.role BETWEEN {(int)AuditStackRole.Taken} AND {(int)AuditStackRole.Broken}
+    OR s.role = {(int)AuditStackRole.Contents} AND a.code = '{AuditActions.PlayerDeath}')
+LEFT JOIN codes c ON c.id = s.code_id
+WHERE e.ts BETWEEN $from AND $to AND e.id NOT BETWEEN $lo AND $hi";
+        cmd.Parameters.AddWithValue("$from", fromMs);
+        cmd.Parameters.AddWithValue("$to", toMs);
+        cmd.Parameters.AddWithValue("$lo", exceptLo);
+        cmd.Parameters.AddWithValue("$hi", exceptHi);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            long id = reader.GetInt64(0);
+            if (!found.TryGetValue(id, out var e))
+            {
+                found[id] = e = new Import.ImportDuplicates.Stored
+                {
+                    Id = id,
+                    TimestampMs = reader.GetInt64(1),
+                    ActorUid = reader.GetString(2),
+                    Action = reader.GetString(3),
+                    Target = reader.IsDBNull(4) ? null : reader.GetString(4),
+                    X = reader.GetInt32(5),
+                    Y = reader.GetInt32(6),
+                    Z = reader.GetInt32(7),
+                    EntityId = reader.IsDBNull(8) ? null : reader.GetInt64(8),
+                };
+            }
+            if (reader.IsDBNull(9)) continue;
+            var role = (AuditStackRole)reader.GetInt32(9);
+            e.Stacks.Add(new Import.ImportDuplicates.StoredStack
+            {
+                // What a dead player dropped is on their death's row, as its contents
+                Role = role == AuditStackRole.Contents ? AuditStackRole.Dropped : role,
+                Code = reader.GetString(10),
+                Left = reader.GetInt32(11),
+            });
+        }
+        return found.Values.ToList();
     }
 
     /// <summary>The lowest entry id, or null when there are none.</summary>

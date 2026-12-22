@@ -84,6 +84,12 @@ static class Program
         if (refresh >= 0 && refresh + 1 < args.Length) { FollowTests.RefreshFingerprints(args[refresh + 1]); return; }
         int imp = Array.IndexOf(args, "--import");
         if (imp >= 0 && imp + 1 < args.Length) { ImportTests.RunReal(args[imp + 1], TempDb); return; }
+        int overlap = Array.IndexOf(args, "--import-overlap");
+        if (overlap >= 0 && overlap + 2 < args.Length) { ImportTests.RunOverlap(args[overlap + 1], double.Parse(args[overlap + 2], System.Globalization.CultureInfo.InvariantCulture), TempDb); return; }
+        int again = Array.IndexOf(args, "--import-again");
+        if (again >= 0 && again + 2 < args.Length) { ImportTests.RunAgain(args[again + 1], args[again + 2]); return; }
+        int dups = Array.IndexOf(args, "--import-duplicates");
+        if (dups >= 0 && dups + 2 < args.Length) { ImportTests.RunDuplicates(args[dups + 1], int.Parse(args[dups + 2])); return; }
         TestDatabase();
         TestRenamedActions();
         TestCommonItem();
