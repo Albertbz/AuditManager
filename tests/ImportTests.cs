@@ -125,6 +125,7 @@ timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, data_blob BLOB NOT NULL, entity_sn
         var drop = imported.First(e => e.Action == AuditActions.ItemDrop);
         var dropStack = new ItemStack(drop.Stacks[0].Bytes);
         check(dropStack.Attributes.GetInt("durability") == 12 && dropStack.StackSize == 4 && drop.X == 5 && drop.Z == 7, "item attributes, quantity and position survive");
+        check(drop.Quantity == 4 && put.Quantity == 3 && take.Quantity == 2, "listed entries have their quantity");
         check(drop.TimestampMs > DateTimeOffset.UtcNow.AddHours(-2).ToUnixTimeMilliseconds(), "timestamps read as UTC");
 
         // Paging works across the negative ids

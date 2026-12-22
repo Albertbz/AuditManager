@@ -747,7 +747,8 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
                     Y = reader.GetInt32(8),
                     Z = reader.GetInt32(9),
                     Target = reader.IsDBNull(10) ? null : reader.GetString(10),
-                        Text = reader.IsDBNull(12) ? null : reader.GetString(12),
+                    Quantity = reader.GetInt32(11),
+                    Text = reader.IsDBNull(12) ? null : reader.GetString(12),
                     DataJson = reader.IsDBNull(13) ? null : reader.GetString(13),
                 };
                 response.Entries.Add(e);
@@ -1146,7 +1147,8 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
                     Y = reader.GetInt32(8),
                     Z = reader.GetInt32(9),
                     Target = reader.IsDBNull(10) ? null : reader.GetString(10),
-                        Text = reader.IsDBNull(12) ? null : reader.GetString(12),
+                    Quantity = reader.GetInt32(11),
+                    Text = reader.IsDBNull(12) ? null : reader.GetString(12),
                     DataJson = reader.IsDBNull(13) ? null : reader.GetString(13),
                 };
                 byId[e.Id] = e;

@@ -148,6 +148,7 @@ static class FollowTests
         check(trail.Entries.Single(e => e.Id == 5).Uncertain && trail.Entries.Where(e => e.Id != 5 && !e.TrailBranch).All(e => !e.Uncertain),
             "only the pickup with a rival pickup close by is uncertain");
         check(!trail.TrailCutNewest && !trail.TrailCutOldest, "a short trail is not cut");
+        check(trail.Entries.All(e => e.Quantity == 1), "trail entries have their quantity");
 
         // The fork at the drop: Dave's pickup is the other way, listed right above the drop it forks from
         var order = trail.Entries.Select(e => (e.Id, e.TrailBranch)).ToList();
