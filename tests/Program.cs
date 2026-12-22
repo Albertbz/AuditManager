@@ -76,6 +76,8 @@ static class Program
         if (convert >= 0 && convert + 1 < args.Length) { ConvertActions(args[convert + 1]); return; }
         int compactArg = Array.IndexOf(args, "--compact");
         if (compactArg >= 0 && compactArg + 1 < args.Length) { CompactReal(args[compactArg + 1]); return; }
+        int blobsArg = Array.IndexOf(args, "--blobs");
+        if (blobsArg >= 0 && blobsArg + 1 < args.Length) { MoveBlobsReal(args[blobsArg + 1]); return; }
         int trailArg = Array.IndexOf(args, "--trail");
         if (trailArg >= 0 && trailArg + 3 < args.Length) { FollowTests.PrintTrail(args[trailArg + 1], long.Parse(args[trailArg + 2]), int.Parse(args[trailArg + 3])); return; }
         int refresh = Array.IndexOf(args, "--refresh-fingerprints");
@@ -97,6 +99,8 @@ static class Program
         TestTextSearch();
         TestQueryDrivers();
         TestCodeMove();
+        TestSharedBytes();
+        TestBytesMove();
         TestHourBounds();
         TestLeaders();
         TestManyPlayers();
@@ -359,6 +363,198 @@ INSERT INTO actions(id, code) VALUES(1, 'block.break');";
         Check(paged.SequenceEqual(Expect(i => InArea(i) && i % 4 != 0)), "a small area pages through every match once");
         q = Area(0, 99, 0, 300); q.ItemCode = "stone-7";
         Check(Ids(q).SequenceEqual(Expect(i => i % 4 != 0 && Code(i).Contains("stone-7"))), "an area too big to sort leaves the item filter to drive");
+    }
+
+    static T Scalar<T>(string file, string sql)
+    {
+        using var conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + file + ";Mode=ReadOnly;Pooling=False");
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = sql;
+        return (T)cmd.ExecuteScalar()!;
+    }
+
+    static byte[] RandomBytes(int seed, int length)
+    {
+        var bytes = new byte[length];
+        new Random(seed).NextBytes(bytes);
+        return bytes;
+    }
+
+    static AuditRecord WithBytes(long ts, params byte[][] stacks)
+    {
+        var r = Rec(AuditActions.InventoryTake, "uid", "Bob", ts);
+        foreach (var bytes in stacks) r.Stack(new AuditStackData { Role = AuditStackRole.Taken, Code = "game:book", Quantity = 1, Bytes = bytes });
+        return r;
+    }
+
+    /// <summary>Equal stack bytes are stored once, compressed, read back exactly, and deleted with the last stack that has them.</summary>
+    static void TestSharedBytes()
+    {
+        byte[] book = System.Text.Encoding.UTF8.GetBytes(string.Concat(Enumerable.Range(0, 2000).Select(i => "page " + i % 50 + " of a long story. ")));
+        foreach (var (name, bytes) in new[] { ("text", book), ("bytes that don't compress", RandomBytes(1, 5000)), ("zeros", new byte[300_000]), ("one byte", new byte[] { 7 }) })
+        {
+            Check(StackBlobs.Unpack(StackBlobs.Pack(bytes)).SequenceEqual(bytes), $"packed bytes come back exactly: {name}");
+        }
+        Check(StackBlobs.Pack(book).Length < book.Length / 10 && StackBlobs.Pack(RandomBytes(1, 5000)).Length == 5001, "packing compresses, and never adds more than a byte");
+
+        var db = new AuditDatabase(TempDb());
+        db.Initialize();
+        byte[] noise = RandomBytes(2, 500), small = RandomBytes(3, StackBlobs.MinSharedBytes - 1), edge = RandomBytes(4, StackBlobs.MinSharedBytes);
+        long Blobs() => Scalar<long>(db.FilePath, "SELECT COUNT(*) FROM blobs");
+        byte[] Load(long id, int idx) => db.LoadStack(id, idx)!.Bytes;
+        using var w = db.OpenWriter();
+        w.Write(new[] { WithBytes(1000, book, noise), WithBytes(1000, book, small, Array.Empty<byte>()) });
+        w.Write(new[] { WithBytes(5000, book, edge) });
+        Check(Blobs() == 3, "the same bytes are stored once, within a batch and across batches");
+        Check(Scalar<long>(db.FilePath, "SELECT COUNT(*) FROM stacks WHERE blob_id IS NULL") == 2, "short bytes and none at all stay on the stack");
+        void CheckReads(string when)
+        {
+            Check(Load(3, 0).SequenceEqual(book) && Load(3, 1).SequenceEqual(edge), "a stack loads with its exact bytes, " + when);
+            var entry = db.Query(new AuditQueryRequest(), 10, CancellationToken.None).Entries.Single(e => e.Id == 3);
+            Check(entry.Stacks[0].Bytes.SequenceEqual(book) && entry.Stacks[1].Bytes.SequenceEqual(edge), "the browser gets the exact bytes, " + when);
+        }
+        CheckReads("before retention");
+        Check(Load(1, 1).SequenceEqual(noise) && Load(2, 1).SequenceEqual(small) && Load(2, 2).Length == 0, "bytes of every kind load exactly");
+
+        // Other bytes under the same hash (as good as impossible, but it must never mix up two items)
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + db.FilePath + ";Pooling=False"))
+        {
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "INSERT INTO blobs(hash, bytes) VALUES($h, $b)";
+            cmd.Parameters.AddWithValue("$h", StackBlobs.HashOf(RandomBytes(5, 100)));
+            cmd.Parameters.AddWithValue("$b", StackBlobs.Pack(RandomBytes(6, 100)));
+            cmd.ExecuteNonQuery();
+        }
+        w.Write(new[] { WithBytes(5000, RandomBytes(5, 100)) });
+        Check(Load(4, 0).SequenceEqual(RandomBytes(5, 100)), "different bytes with the same hash are kept apart");
+
+        Check(w.DeleteOlderThan(3000) == 2, "retention deletes the old entries");
+        CheckReads("after retention deleted others with the same bytes");
+        Check(Scalar<long>(db.FilePath, "SELECT COUNT(*) FROM blobs WHERE hash = " + StackBlobs.HashOf(noise)) == 0, "retention deletes the bytes no stack has any more");
+        w.Write(new[] { WithBytes(6000, noise) });
+        Check(Load(5, 0).SequenceEqual(noise), "deleted bytes logged again are stored again");
+        w.DeleteOlderThan(10_000, chunk: 1);
+        Check(Scalar<long>(db.FilePath, "SELECT COUNT(*) FROM blobs b WHERE EXISTS (SELECT 1 FROM stacks WHERE blob_id = b.id)") == 0 && Blobs() == 1,
+            "deleting every entry, one per chunk, leaves only the bytes that never had a stack");
+    }
+
+    /// <summary>A database from before the shared bytes: its stacks' bytes are moved in slices, and read the same all along.</summary>
+    static void TestBytesMove()
+    {
+        string old = TempDb();
+        const int n = 3000;
+        long Id(int i) => i <= 1000 ? -100_000_000L + i * 1001 : i;
+        // Every third is short, the others are 40 different ones
+        byte[] Bytes(int i) => i % 3 == 0 ? RandomBytes(i % 5, 13) : RandomBytes(i % 40, 40 + i % 40 * 60);
+        using (var conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + old + ";Pooling=False"))
+        {
+            conn.Open();
+            AuditDatabase.Exec(conn, @"CREATE TABLE entries(id INTEGER PRIMARY KEY, ts INTEGER NOT NULL, action_id INTEGER NOT NULL, actor_id INTEGER,
+has_pos INTEGER NOT NULL DEFAULT 0, dim INTEGER NOT NULL DEFAULT 0, x INTEGER NOT NULL DEFAULT 0, y INTEGER NOT NULL DEFAULT 0, z INTEGER NOT NULL DEFAULT 0,
+target TEXT, qty INTEGER NOT NULL DEFAULT 0, text TEXT, data TEXT, extra BLOB);
+CREATE TABLE stacks(entry_id INTEGER NOT NULL, idx INTEGER NOT NULL, role INTEGER NOT NULL, class INTEGER NOT NULL, code TEXT NOT NULL,
+qty INTEGER NOT NULL, blob BLOB NOT NULL, PRIMARY KEY(entry_id, idx)) WITHOUT ROWID;
+CREATE TABLE actions(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE);
+INSERT INTO actions(id, code) VALUES(1, 'block.break');");
+            using var tx = conn.BeginTransaction();
+            using var ins = conn.CreateCommand();
+            ins.Transaction = tx;
+            ins.CommandText = "INSERT INTO entries(id, ts, action_id) VALUES($id, $ts, 1); INSERT INTO stacks VALUES($id, 0, 0, 1, 'game:book', 1, $b)";
+            var pId = ins.Parameters.AddWithValue("$id", 0L);
+            var pTs = ins.Parameters.AddWithValue("$ts", 0L);
+            var pB = ins.Parameters.AddWithValue("$b", Array.Empty<byte>());
+            for (int i = 1; i <= n; i++)
+            {
+                pId.Value = Id(i);
+                pTs.Value = (long)i;
+                pB.Value = Bytes(i);
+                ins.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+        var db = new AuditDatabase(old);
+        db.Initialize();
+        void CheckBytes(string when)
+        {
+            var got = db.Query(new AuditQueryRequest(), 100_000, CancellationToken.None).Entries.Where(e => e.Id <= n).ToDictionary(e => e.Id, e => e.Stacks.Single().Bytes);
+            Check(got.Count == n && Enumerable.Range(1, n).All(i => got[Id(i)].SequenceEqual(Bytes(i))), $"every stack has its exact bytes, {when}");
+        }
+        CheckBytes("before the move");
+        using (var w = db.OpenWriter())
+        {
+            while (w.BackfillCodes(TimeSpan.FromSeconds(10))) { }
+            long left = w.BackfillRowsLeft(AuditBackfill.Blobs);
+            Check(left == n, $"the bytes move counts the stacks it has to go through (got {left})");
+            int slices = 0;
+            while (w.BackfillBlobs(TimeSpan.Zero, chunk: 500))
+            {
+                if (++slices != 2) continue;
+                CheckBytes("halfway through the move");
+                // Written meanwhile, with bytes that were moved, and bytes that weren't yet
+                w.Write(new[] { WithBytes(n + 1, Bytes(1), Bytes(n - 1)) });
+            }
+            Check(slices == 5, $"the move works in slices, skipping the gap between imported and live ids (got {slices})");
+            Check(!w.BackfillBlobs(TimeSpan.Zero) && w.BackfillRowsLeft(AuditBackfill.Blobs) == 0, "the move is done once it has run through");
+            CheckBytes("after the move");
+            int distinct = Enumerable.Range(1, n).Where(i => i % 3 != 0).Select(i => i % 40).Distinct().Count();
+            Check(Scalar<long>(old, "SELECT COUNT(*) FROM blobs") == distinct, "moved and new stacks share their bytes");
+            Check(Scalar<long>(old, "SELECT COUNT(*) FROM stacks WHERE length(blob) >= 32") == 0, "no long bytes are left on the stacks");
+            w.Compact();
+        }
+        CheckBytes("after compacting");
+    }
+
+    /// <summary>--blobs &lt;db&gt;: moves the stack bytes of a copy of a real database, times it, and checks that every stack reads the same.</summary>
+    static void MoveBlobsReal(string file)
+    {
+        var db = new AuditDatabase(file);
+        db.Initialize();
+        (long Count, string Digest) Digest()
+        {
+            using var conn = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + file + ";Mode=ReadOnly;Pooling=False");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = $"SELECT s.entry_id, s.idx, {StackBlobs.Columns} FROM stacks s ORDER BY s.entry_id, s.idx";
+            using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+            using var reader = cmd.ExecuteReader();
+            long count = 0;
+            while (reader.Read())
+            {
+                byte[] bytes = StackBlobs.Read(reader, 2);
+                hash.AppendData(BitConverter.GetBytes(reader.GetInt64(0)));
+                hash.AppendData(BitConverter.GetBytes(reader.GetInt32(1)));
+                hash.AppendData(BitConverter.GetBytes(bytes.Length));
+                hash.AppendData(bytes);
+                count++;
+            }
+            return (count, Convert.ToHexString(hash.GetHashAndReset()));
+        }
+        var before = Digest();
+        long sizeBefore = new FileInfo(file).Length;
+        using (var w = db.OpenWriter())
+        {
+            while (w.BackfillHours(TimeSpan.FromSeconds(10)) || w.BackfillTargets(TimeSpan.FromSeconds(10)) || w.BackfillCodes(TimeSpan.FromSeconds(10))) { }
+            var total = Stopwatch.StartNew();
+            long worst = 0;
+            int slices = 0;
+            bool more;
+            do
+            {
+                var sw = Stopwatch.StartNew();
+                more = w.BackfillBlobs(TimeSpan.FromMilliseconds(200));
+                worst = Math.Max(worst, sw.ElapsedMilliseconds);
+                slices++;
+            }
+            while (more);
+            Console.WriteLine($"bytes move: {total.Elapsed.TotalSeconds:0} s in {slices} slices, the longest {worst} ms");
+            total.Restart();
+            w.Compact();
+            Console.WriteLine($"compact: {total.Elapsed.TotalSeconds:0} s; {sizeBefore / 1048576} -> {new FileInfo(file).Length / 1048576} MB");
+        }
+        var after = Digest();
+        Console.WriteLine($"{before.Count} stacks before, {after.Count} after: {(before == after ? "every one reads the same" : "THEY DIFFER")}; integrity: {Scalar<string>(file, "PRAGMA integrity_check")}");
     }
 
     static void TestCodeMove()
@@ -649,7 +845,8 @@ INSERT INTO actions(id, code) VALUES(1, 'block.break'), (2, 'block.place');";
         var sw = Stopwatch.StartNew();
         using var w = db.OpenWriter();
         while (w.BackfillHours(TimeSpan.FromSeconds(10)) || w.BackfillTargets(TimeSpan.FromSeconds(10)) || w.BackfillCodes(TimeSpan.FromSeconds(10))
-            || w.BackfillImportTags(TimeSpan.FromSeconds(10)) || w.BackfillStackNames(TimeSpan.FromSeconds(10)) || w.BackfillFollow(TimeSpan.FromSeconds(10))) { }
+            || w.BackfillImportTags(TimeSpan.FromSeconds(10)) || w.BackfillStackNames(TimeSpan.FromSeconds(10)) || w.BackfillFollow(TimeSpan.FromSeconds(10))
+            || w.BackfillBlobs(TimeSpan.FromSeconds(10))) { }
         Console.WriteLine($"backfills: {sw.Elapsed.TotalSeconds:0} s; {Size() / 1048576} MB on disk, {db.UsedBytes() / 1048576} MB in use");
         sw.Restart();
         w.Compact();

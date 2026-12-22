@@ -44,9 +44,12 @@ public sealed class AuditWriter : IDisposable
     // Then the rows stored before Follow get their fingerprints and entity ids (see AuditDbWriter.BackfillFollow)
     private bool followPending = true;
     private int followSlices;
+    // Last the stacks' bytes are moved into the shared blobs table (see AuditDbWriter.BackfillBlobs)
+    private bool blobsPending = true;
+    private int blobSlices;
 
     /// <summary>Whether the backfills that bring an older database up to date are still running.</summary>
-    public bool BackfillsPending => actionsPending || hoursPending || targetsPending || codesPending || importTagsPending || stackNamesPending || followPending;
+    public bool BackfillsPending => actionsPending || hoursPending || targetsPending || codesPending || importTagsPending || stackNamesPending || followPending || blobsPending;
 
     /// <summary>Which backfill is running and roughly how far it has got, or null when none is (or none has run a slice yet).</summary>
     public string? BackfillStatus => backfillStatus;
@@ -303,6 +306,22 @@ public sealed class AuditWriter : IDisposable
                 logger.Error("Making stored entries followable failed: {0}", e.Message);
             }
         }
+        else if (blobsPending)
+        {
+            try
+            {
+                blobsPending = writer.BackfillBlobs(TimeSpan.FromMilliseconds(200));
+                if (blobsPending && blobSlices++ == 0) logger.Notification("Compacting stored item data...");
+                if (!blobsPending && blobSlices > 0) logger.Notification("Stored item data is compacted. New entries reuse the space it freed; /audit compact shrinks the file by it.");
+                NoteProgress(writer, AuditBackfill.Blobs, blobsPending);
+            }
+            catch (Exception e)
+            {
+                // The stacks keep their bytes in place, where they are still read
+                blobsPending = false;
+                logger.Error("Compacting stored item data failed: {0}", e.Message);
+            }
+        }
     }
 
     /// <summary>Stops accepting records, flushes the queue and waits (bounded) for the thread to finish.</summary>
@@ -369,7 +388,7 @@ public sealed class AuditWriter : IDisposable
         }
     }
 
-    private const int StepCount = 7;
+    private const int StepCount = 8;
 
     private static string StepLabel(AuditBackfill step) => step switch
     {
@@ -379,7 +398,8 @@ public sealed class AuditWriter : IDisposable
         AuditBackfill.Codes => "compacting stored item stack codes",
         AuditBackfill.ImportTags => "compacting imported entries' tags",
         AuditBackfill.StackNames => "making stored item stacks searchable by name",
-        _ => "making stored entries followable",
+        AuditBackfill.Follow => "making stored entries followable",
+        _ => "compacting stored item data",
     };
 }
 
@@ -393,4 +413,5 @@ public enum AuditBackfill
     ImportTags,
     StackNames,
     Follow,
+    Blobs,
 }

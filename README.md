@@ -76,6 +76,8 @@ The file is read-only and imported on a background thread, in batches, so the se
 
 The data is stored in `<VintagestoryData>/ModData/AuditManager/<savegame id>/audit.db` (SQLite, WAL; a database at the old `AuditManager/audit-<savegame id>.db` location is moved there on startup). Settings are in `ModConfig/auditmanager.json`, where each source can be turned on or off and retention is set (30 days by default).
 
+Item data is stored once per distinct item, compressed, however often the item is moved. A database from an older version is converted in the background after the update (a few minutes per GB, browsing keeps working); run `/audit compact` afterwards to shrink the file.
+
 ## Performance design
 
 - On the main thread, capture only clones and serializes the affected stacks and puts a record into a lock-free bounded queue.

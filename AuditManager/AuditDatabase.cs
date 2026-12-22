@@ -100,6 +100,7 @@ CREATE INDEX IF NOT EXISTS ix_entries_pos ON entries(x, z) WHERE has_pos = 1;
         AddTargetIds(conn);
         AddCodeIds(conn);
         AddHours(conn);
+        AddStackBlobs(conn);
         // The text filter's sparse sources, each walked newest-first on its own small index. Both cover the column
         // matched, so a walk never reads the entry row (or a stack's bytes, which come before its name)
         Exec(conn, @"CREATE INDEX IF NOT EXISTS ix_entries_text ON entries(id, text) WHERE text IS NOT NULL;
@@ -234,6 +235,40 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(entry_i
         Exec(conn, CodesMovePending(conn, out _, out _)
             ? "CREATE INDEX IF NOT EXISTS ix_stacks_code ON stacks(code);"
             : "DROP INDEX IF EXISTS ix_stacks_code;");
+    }
+
+    /// <summary>Meta keys of the stack bytes backfill (see <see cref="AuditDbWriter.BackfillBlobs"/>), by entry id.</summary>
+    internal const string BlobsEndKey = "blobs_end", BlobsDoneKey = "blobs_done";
+
+    /// <summary>
+    /// The shared stack bytes (see <see cref="StackBlobs"/>). ix_stacks_blobid tells whether any stack still has them
+    /// when old entries are deleted. Databases from before get the column, and their stacks' bytes are moved over
+    /// later, from the oldest on; until then they stay on the stacks.
+    /// </summary>
+    private static void AddStackBlobs(SqliteConnection conn)
+    {
+        bool has;
+        using (var info = conn.CreateCommand())
+        {
+            info.CommandText = "SELECT 1 FROM pragma_table_info('stacks') WHERE name = 'blob_id'";
+            has = info.ExecuteScalar() != null;
+        }
+        if (!has)
+        {
+            using var tx = conn.BeginTransaction();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = @"CREATE TABLE IF NOT EXISTS blobs(id INTEGER PRIMARY KEY, hash INTEGER NOT NULL, bytes BLOB NOT NULL);
+ALTER TABLE stacks ADD COLUMN blob_id INTEGER;
+INSERT OR REPLACE INTO meta(key, value) VALUES($end, (SELECT IFNULL(MAX(entry_id), 0) FROM stacks));
+INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(entry_id), 1) - 1 FROM stacks));";
+            cmd.Parameters.AddWithValue("$end", BlobsEndKey);
+            cmd.Parameters.AddWithValue("$done", BlobsDoneKey);
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+        Exec(conn, @"CREATE INDEX IF NOT EXISTS ix_blobs_hash ON blobs(hash);
+CREATE INDEX IF NOT EXISTS ix_stacks_blobid ON stacks(blob_id) WHERE blob_id IS NOT NULL;");
     }
 
     /// <summary>Whether stacks with entry ids in (<paramref name="done"/>, <paramref name="end"/>] may still hold their code text.</summary>
@@ -727,7 +762,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
         if (byId.Count > 0)
         {
             using var scmd = conn.CreateCommand();
-            scmd.CommandText = $"SELECT s.entry_id, s.idx, s.role, s.class, IFNULL(c.code, s.code), s.qty, s.blob FROM stacks s LEFT JOIN codes c ON c.id = s.code_id WHERE s.entry_id IN ({string.Join(",", byId.Keys)}) ORDER BY s.entry_id, s.idx";
+            scmd.CommandText = $"SELECT s.entry_id, s.idx, s.role, s.class, IFNULL(c.code, s.code), s.qty, {StackBlobs.Columns} FROM stacks s LEFT JOIN codes c ON c.id = s.code_id WHERE s.entry_id IN ({string.Join(",", byId.Keys)}) ORDER BY s.entry_id, s.idx";
             using var reader = scmd.ExecuteReader();
             while (reader.Read())
             {
@@ -739,7 +774,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
                     Class = reader.GetInt32(3),
                     Code = reader.GetString(4),
                     Quantity = reader.GetInt32(5),
-                    Bytes = (byte[])reader.GetValue(6),
+                    Bytes = StackBlobs.Read(reader, 6),
                 });
             }
         }
@@ -1005,14 +1040,14 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
     internal static long? StackFingerprintOf(SqliteConnection conn, long entryId, int index)
     {
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT s.fp, s.class, IFNULL(c.code, s.code), s.blob FROM stacks s LEFT JOIN codes c ON c.id = s.code_id WHERE s.entry_id = $e AND s.idx = $i";
+        cmd.CommandText = $"SELECT s.fp, s.class, IFNULL(c.code, s.code), {StackBlobs.Columns} FROM stacks s LEFT JOIN codes c ON c.id = s.code_id WHERE s.entry_id = $e AND s.idx = $i";
         cmd.Parameters.AddWithValue("$e", entryId);
         cmd.Parameters.AddWithValue("$i", index);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;
         if (!reader.IsDBNull(0)) return reader.GetInt64(0);
         // Not backfilled yet: worked out from its bytes, the same way the writer would
-        return StackFingerprint.FromBytes((byte[])reader.GetValue(3), reader.GetInt32(1), reader.GetString(2));
+        return StackFingerprint.FromBytes(StackBlobs.Read(reader, 3), reader.GetInt32(1), reader.GetString(2));
     }
 
     /// <summary>
@@ -1122,7 +1157,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
         AddImportTags(conn, byId.Values);
         using (var scmd = conn.CreateCommand())
         {
-            scmd.CommandText = $"SELECT s.entry_id, s.idx, s.role, s.class, IFNULL(c.code, s.code), s.qty, s.blob FROM stacks s LEFT JOIN codes c ON c.id = s.code_id WHERE s.entry_id IN ({list}) ORDER BY s.entry_id, s.idx";
+            scmd.CommandText = $"SELECT s.entry_id, s.idx, s.role, s.class, IFNULL(c.code, s.code), s.qty, {StackBlobs.Columns} FROM stacks s LEFT JOIN codes c ON c.id = s.code_id WHERE s.entry_id IN ({list}) ORDER BY s.entry_id, s.idx";
             using var reader = scmd.ExecuteReader();
             while (reader.Read())
             {
@@ -1135,7 +1170,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
                     Class = reader.GetInt32(3),
                     Code = reader.GetString(4),
                     Quantity = reader.GetInt32(5),
-                    Bytes = (byte[])reader.GetValue(6),
+                    Bytes = StackBlobs.Read(reader, 6),
                 });
             }
         }
@@ -1345,7 +1380,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
     {
         using var conn = OpenReader();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT s.role, s.class, IFNULL(c.code, s.code), s.qty, s.blob FROM stacks s LEFT JOIN codes c ON c.id = s.code_id WHERE s.entry_id = $e AND s.idx = $i";
+        cmd.CommandText = $"SELECT s.role, s.class, IFNULL(c.code, s.code), s.qty, {StackBlobs.Columns} FROM stacks s LEFT JOIN codes c ON c.id = s.code_id WHERE s.entry_id = $e AND s.idx = $i";
         cmd.Parameters.AddWithValue("$e", entryId);
         cmd.Parameters.AddWithValue("$i", index);
         using var reader = cmd.ExecuteReader();
@@ -1356,7 +1391,7 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($done, (SELECT IFNULL(MIN(id), 1)
             Class = (EnumItemClass)reader.GetInt32(1),
             Code = reader.GetString(2),
             Quantity = reader.GetInt32(3),
-            Bytes = (byte[])reader.GetValue(4),
+            Bytes = StackBlobs.Read(reader, 4),
         };
     }
 
@@ -1397,6 +1432,8 @@ public sealed class AuditDbWriter : IDisposable
     private readonly SqliteCommand upsertTarget;
     private readonly SqliteCommand upsertCode;
     private readonly SqliteCommand upsertHour;
+    private readonly SqliteCommand findBlob;
+    private readonly SqliteCommand insertBlob;
     // The id bounds of each hour written to in the current transaction, merged into the hours table at its end
     private readonly Dictionary<long, (long Lo, long Hi)> hourBounds = new();
     private SqliteCommand? insertImported;
@@ -1426,8 +1463,8 @@ VALUES($ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $text, $d
         }
 
         insertStack = conn.CreateCommand();
-        insertStack.CommandText = "INSERT INTO stacks(entry_id, idx, role, class, code, code_id, qty, blob, name, fp) VALUES($e, $i, $r, $c, '', $cid, $q, $b, $name, $fp)";
-        foreach (var p in new[] { "$e", "$i", "$r", "$c", "$cid", "$q", "$b", "$name", "$fp" })
+        insertStack.CommandText = "INSERT INTO stacks(entry_id, idx, role, class, code, code_id, qty, blob, blob_id, name, fp) VALUES($e, $i, $r, $c, '', $cid, $q, $b, $bid, $name, $fp)";
+        foreach (var p in new[] { "$e", "$i", "$r", "$c", "$cid", "$q", "$b", "$bid", "$name", "$fp" })
         {
             insertStack.Parameters.Add(new SqliteParameter(p, null));
         }
@@ -1452,6 +1489,14 @@ VALUES($ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $text, $d
         upsertHour = conn.CreateCommand();
         upsertHour.CommandText = "INSERT INTO hours(hour, lo, hi) VALUES($h, $lo, $hi) ON CONFLICT(hour) DO UPDATE SET lo = MIN(lo, excluded.lo), hi = MAX(hi, excluded.hi)";
         foreach (var p in new[] { "$h", "$lo", "$hi" }) upsertHour.Parameters.Add(new SqliteParameter(p, null));
+
+        findBlob = conn.CreateCommand();
+        findBlob.CommandText = "SELECT id, bytes FROM blobs WHERE hash = $h";
+        findBlob.Parameters.Add(new SqliteParameter("$h", null));
+
+        insertBlob = conn.CreateCommand();
+        insertBlob.CommandText = "INSERT INTO blobs(hash, bytes) VALUES($h, $b) RETURNING id";
+        foreach (var p in new[] { "$h", "$b" }) insertBlob.Parameters.Add(new SqliteParameter(p, null));
     }
 
     private void NoteHour(long ts, long id)
@@ -1484,6 +1529,8 @@ VALUES($ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $text, $d
         insertAction.Transaction = tx;
         upsertTarget.Transaction = tx;
         upsertCode.Transaction = tx;
+        findBlob.Transaction = tx;
+        insertBlob.Transaction = tx;
         try
         {
             hourBounds.Clear();
@@ -1531,6 +1578,8 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
         insertAction.Transaction = tx;
         upsertTarget.Transaction = tx;
         upsertCode.Transaction = tx;
+        findBlob.Transaction = tx;
+        insertBlob.Transaction = tx;
         try
         {
             hourBounds.Clear();
@@ -1593,6 +1642,8 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
                     return CountLeft("stacks INDEXED BY ix_stacks_codeid", "entry_id", AuditDatabase.StackNamesDoneKey, AuditDatabase.StackNamesEndKey, "code_id IS NOT NULL AND ");
                 case AuditBackfill.Follow:
                     return CountLeft("stacks INDEXED BY ix_stacks_codeid", "entry_id", AuditDatabase.FollowDoneKey, AuditDatabase.FollowEndKey, "code_id IS NOT NULL AND ");
+                case AuditBackfill.Blobs:
+                    return CountLeft("stacks INDEXED BY ix_stacks_codeid", "entry_id", AuditDatabase.BlobsDoneKey, AuditDatabase.BlobsEndKey, "code_id IS NOT NULL AND ");
                 case AuditBackfill.ImportTags:
                     long left = 0;
                     foreach (var range in AuditDatabase.ImportRanges(conn))
@@ -1660,12 +1711,12 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
             var rows = new List<(long Entry, int Idx, byte[] Blob)>();
             using (var sel = conn.CreateCommand())
             {
-                sel.CommandText = "SELECT entry_id, idx, blob FROM stacks WHERE entry_id > $done AND entry_id <= $end ORDER BY entry_id, idx LIMIT $n";
+                sel.CommandText = $"SELECT s.entry_id, s.idx, {StackBlobs.Columns} FROM stacks s WHERE entry_id > $done AND entry_id <= $end ORDER BY entry_id, idx LIMIT $n";
                 sel.Parameters.AddWithValue("$done", done);
                 sel.Parameters.AddWithValue("$end", end);
                 sel.Parameters.AddWithValue("$n", chunk);
                 using var reader = sel.ExecuteReader();
-                while (reader.Read()) rows.Add((reader.GetInt64(0), reader.GetInt32(1), (byte[])reader.GetValue(2)));
+                while (reader.Read()) rows.Add((reader.GetInt64(0), reader.GetInt32(1), StackBlobs.Read(reader, 2)));
             }
             // A full chunk may stop inside an entry: that entry is read again next time (only nameless stacks are written)
             long next = rows.Count < chunk ? end : Math.Max(done, rows[^1].Entry - 1);
@@ -1781,7 +1832,9 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
             sp["$c"].Value = (int)s.Class;
             sp["$cid"].Value = CodeId(s.Code);
             sp["$q"].Value = s.Quantity;
-            sp["$b"].Value = s.Bytes;
+            bool shared = s.Bytes.Length >= StackBlobs.MinSharedBytes;
+            sp["$b"].Value = shared ? Array.Empty<byte>() : s.Bytes;
+            sp["$bid"].Value = shared ? BlobId(s.Bytes) : DBNull.Value;
             string? name = s.SearchText;
             if (name != null && name.Length > StackNames.MaxLength) name = name.Substring(0, StackNames.MaxLength);
             sp["$name"].Value = string.IsNullOrEmpty(name) ? DBNull.Value : name;
@@ -1831,7 +1884,7 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
             SetMeta(endKey, end.ToString());
         }
         long.TryParse(GetMeta(doneKey), out long done);
-        string keys = string.Join(" OR ", StackFingerprint.VersionKeys.Select((_, i) => $"instr(s.blob, $k{i}) > 0"));
+        var keys = StackFingerprint.VersionKeys.Select(System.Text.Encoding.UTF8.GetBytes).ToList();
         while (done < end)
         {
             // Windows of stored rows, not of ids: imported entries spread far below the live ones
@@ -1846,14 +1899,16 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
             var rows = new List<(long Entry, int Idx, int Class, string Code, byte[] Blob)>();
             using (var sel = conn.CreateCommand())
             {
-                sel.CommandText = "SELECT s.entry_id, s.idx, s.class, IFNULL(c.code, s.code), s.blob FROM stacks s LEFT JOIN codes c ON c.id = s.code_id"
-                    + $" WHERE s.entry_id > $done AND s.entry_id <= $next AND ({keys})";
+                sel.CommandText = $"SELECT s.entry_id, s.idx, s.class, IFNULL(c.code, s.code), {StackBlobs.Columns} FROM stacks s LEFT JOIN codes c ON c.id = s.code_id"
+                    + " WHERE s.entry_id > $done AND s.entry_id <= $next";
                 sel.Parameters.AddWithValue("$done", done);
                 sel.Parameters.AddWithValue("$next", next);
-                for (int i = 0; i < StackFingerprint.VersionKeys.Length; i++)
-                    sel.Parameters.AddWithValue("$k" + i, System.Text.Encoding.UTF8.GetBytes(StackFingerprint.VersionKeys[i]));
                 using var reader = sel.ExecuteReader();
-                while (reader.Read()) rows.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(3), (byte[])reader.GetValue(4)));
+                while (reader.Read())
+                {
+                    byte[] bytes = StackBlobs.Read(reader, 4);
+                    if (keys.Any(k => bytes.AsSpan().IndexOf(k) >= 0)) rows.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(3), bytes));
+                }
             }
             using (var tx = conn.BeginTransaction())
             {
@@ -1906,7 +1961,7 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
         next.CommandText = "SELECT id, code FROM codes WHERE code > $prev ORDER BY code LIMIT 1";
         var pPrev = next.Parameters.AddWithValue("$prev", prev);
         using var upd = conn.CreateCommand();
-        upd.CommandText = "UPDATE stacks SET fp = CASE class WHEN 0 THEN $fp0 ELSE $fp1 END WHERE code_id = $id AND fp IS NULL AND length(blob) = 0";
+        upd.CommandText = "UPDATE stacks SET fp = CASE class WHEN 0 THEN $fp0 ELSE $fp1 END WHERE code_id = $id AND fp IS NULL AND length(blob) = 0 AND blob_id IS NULL";
         var pFp0 = upd.Parameters.Add(new SqliteParameter("$fp0", null));
         var pFp1 = upd.Parameters.Add(new SqliteParameter("$fp1", null));
         var pId = upd.Parameters.Add(new SqliteParameter("$id", null));
@@ -1945,12 +2000,12 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
             var rows = new List<(long Entry, int Idx, int Class, string Code, byte[] Blob)>();
             using (var sel = conn.CreateCommand())
             {
-                sel.CommandText = "SELECT s.entry_id, s.idx, s.class, IFNULL(c.code, s.code), s.blob FROM stacks s LEFT JOIN codes c ON c.id = s.code_id"
+                sel.CommandText = $"SELECT s.entry_id, s.idx, s.class, IFNULL(c.code, s.code), {StackBlobs.Columns} FROM stacks s LEFT JOIN codes c ON c.id = s.code_id"
                     + " WHERE s.entry_id > $done AND s.entry_id <= $next AND s.fp IS NULL";
                 sel.Parameters.AddWithValue("$done", done);
                 sel.Parameters.AddWithValue("$next", next);
                 using var reader = sel.ExecuteReader();
-                while (reader.Read()) rows.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(3), (byte[])reader.GetValue(4)));
+                while (reader.Read()) rows.Add((reader.GetInt64(0), reader.GetInt32(1), reader.GetInt32(2), reader.GetString(3), StackBlobs.Read(reader, 4)));
             }
             using (var tx = conn.BeginTransaction())
             {
@@ -2020,6 +2075,90 @@ VALUES($id, $ts, $action, $actor, $haspos, $dim, $x, $y, $z, $target, $qty, $tex
         id = Convert.ToInt64(upsertCode.ExecuteScalar());
         codes[code] = id;
         return id;
+    }
+
+    /// <summary>The id of these bytes in the blobs table, which gets them if it doesn't have them yet. Needs the current transaction set.</summary>
+    private long BlobId(byte[] bytes)
+    {
+        long hash = StackBlobs.HashOf(bytes);
+        findBlob.Parameters["$h"].Value = hash;
+        using (var reader = findBlob.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                if (StackBlobs.Unpack((byte[])reader.GetValue(1)).AsSpan().SequenceEqual(bytes)) return reader.GetInt64(0);
+            }
+        }
+        insertBlob.Parameters["$h"].Value = hash;
+        insertBlob.Parameters["$b"].Value = StackBlobs.Pack(bytes);
+        return Convert.ToInt64(insertBlob.ExecuteScalar());
+    }
+
+    /// <summary>
+    /// Moves the bytes of the stacks stored before the blobs table (see AuditDatabase.AddStackBlobs) into it, for about
+    /// <paramref name="budget"/>, about <paramref name="chunk"/> stacks per transaction. Returns whether any are left.
+    /// </summary>
+    public bool BackfillBlobs(TimeSpan budget, int chunk = 1000)
+    {
+        if (!long.TryParse(GetMeta(AuditDatabase.BlobsEndKey), out long end)) return false;
+        long.TryParse(GetMeta(AuditDatabase.BlobsDoneKey), out long done);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (done < end)
+        {
+            // The chunk ends at an entry rather than chunk ids on: imported ids leave wide gaps
+            long next;
+            using (var sel = conn.CreateCommand())
+            {
+                sel.CommandText = "SELECT entry_id FROM stacks WHERE entry_id > $done AND entry_id <= $end ORDER BY entry_id LIMIT 1 OFFSET $skip";
+                sel.Parameters.AddWithValue("$done", done);
+                sel.Parameters.AddWithValue("$end", end);
+                sel.Parameters.AddWithValue("$skip", chunk - 1);
+                next = sel.ExecuteScalar() is { } v and not DBNull ? Convert.ToInt64(v) : end;
+            }
+            var rows = new List<(long Entry, int Idx, byte[] Bytes)>();
+            using (var sel = conn.CreateCommand())
+            {
+                sel.CommandText = "SELECT entry_id, idx, blob FROM stacks WHERE entry_id > $done AND entry_id <= $next AND blob_id IS NULL AND length(blob) >= $min";
+                sel.Parameters.AddWithValue("$done", done);
+                sel.Parameters.AddWithValue("$next", next);
+                sel.Parameters.AddWithValue("$min", StackBlobs.MinSharedBytes);
+                using var reader = sel.ExecuteReader();
+                while (reader.Read()) rows.Add((reader.GetInt64(0), reader.GetInt32(1), (byte[])reader.GetValue(2)));
+            }
+            using (var tx = conn.BeginTransaction())
+            {
+                findBlob.Transaction = tx;
+                insertBlob.Transaction = tx;
+                using (var move = conn.CreateCommand())
+                {
+                    move.Transaction = tx;
+                    move.CommandText = "UPDATE stacks SET blob = x'', blob_id = $bid WHERE entry_id = $e AND idx = $i";
+                    var pBid = move.Parameters.Add(new SqliteParameter("$bid", null));
+                    var pE = move.Parameters.Add(new SqliteParameter("$e", null));
+                    var pI = move.Parameters.Add(new SqliteParameter("$i", null));
+                    foreach (var (entry, idx, bytes) in rows)
+                    {
+                        pBid.Value = BlobId(bytes);
+                        pE.Value = entry;
+                        pI.Value = idx;
+                        move.ExecuteNonQuery();
+                    }
+                }
+                using (var meta = conn.CreateCommand())
+                {
+                    meta.Transaction = tx;
+                    meta.CommandText = "INSERT OR REPLACE INTO meta(key, value) VALUES($k, $v)";
+                    meta.Parameters.AddWithValue("$k", AuditDatabase.BlobsDoneKey);
+                    meta.Parameters.AddWithValue("$v", next.ToString());
+                    meta.ExecuteNonQuery();
+                }
+                tx.Commit();
+            }
+            done = next;
+            BackfillRows += chunk;
+            if (sw.Elapsed >= budget) break;
+        }
+        return done < end;
     }
 
     /// <summary>
@@ -2359,10 +2498,26 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($k, $v);";
             using (var tx = conn.BeginTransaction())
             {
                 string list = string.Join(",", ids);
+                var blobIds = new List<long>();
+                using (var sel = conn.CreateCommand())
+                {
+                    sel.Transaction = tx;
+                    sel.CommandText = $"SELECT DISTINCT blob_id FROM stacks WHERE entry_id IN ({list}) AND blob_id IS NOT NULL";
+                    using var reader = sel.ExecuteReader();
+                    while (reader.Read()) blobIds.Add(reader.GetInt64(0));
+                }
                 using (var del = conn.CreateCommand())
                 {
                     del.Transaction = tx;
                     del.CommandText = $"DELETE FROM stacks WHERE entry_id IN ({list}); DELETE FROM entries WHERE id IN ({list});";
+                    del.ExecuteNonQuery();
+                }
+                // The shared bytes of the deleted stacks that no other stack has. One lookup each, on ix_stacks_blobid
+                if (blobIds.Count > 0)
+                {
+                    using var del = conn.CreateCommand();
+                    del.Transaction = tx;
+                    del.CommandText = $"DELETE FROM blobs WHERE id IN ({string.Join(",", blobIds)}) AND NOT EXISTS (SELECT 1 FROM stacks INDEXED BY ix_stacks_blobid WHERE blob_id = blobs.id)";
                     del.ExecuteNonQuery();
                 }
                 tx.Commit();
@@ -2395,6 +2550,8 @@ INSERT OR REPLACE INTO meta(key, value) VALUES($k, $v);";
         upsertTarget.Dispose();
         upsertCode.Dispose();
         upsertHour.Dispose();
+        findBlob.Dispose();
+        insertBlob.Dispose();
         insertImported?.Dispose();
         try { AuditDatabase.Exec(conn, "PRAGMA wal_checkpoint(TRUNCATE);"); } catch { /* best effort */ }
         conn.Dispose();

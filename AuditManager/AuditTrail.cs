@@ -755,7 +755,7 @@ public sealed class AuditTrail
         cmd.Parameters.AddWithValue("$z", z);
     }
 
-    private const string RowColumns = "SELECT s.entry_id, s.idx, s.role, a.code, IFNULL(e.actor_id, 0), e.has_pos, e.dim, e.x, e.y, e.z, e.ts, IFNULL(e.entity_id, 0), s.blob, e.data,"
+    private const string RowColumns = "SELECT s.entry_id, s.idx, s.role, a.code, IFNULL(e.actor_id, 0), e.has_pos, e.dim, e.x, e.y, e.z, e.ts, IFNULL(e.entity_id, 0), " + StackBlobs.Columns + ", e.data,"
         + " IFNULL((SELECT value FROM targets WHERE id = e.target_id), e.target)";
 
     /// <summary>
@@ -782,6 +782,6 @@ public sealed class AuditTrail
 
     private static Row Read(SqliteDataReader r) => new(
         r.GetInt64(0), r.GetInt32(1), (AuditStackRole)r.GetInt32(2), r.GetString(3), r.GetInt64(4), r.GetInt32(5) != 0,
-        r.GetInt32(6), r.GetInt32(7), r.GetInt32(8), r.GetInt32(9), r.GetInt64(10), r.GetInt64(11), (byte[])r.GetValue(12),
-        r.IsDBNull(13) ? null : r.GetString(13), r.IsDBNull(14) ? null : r.GetString(14));
+        r.GetInt32(6), r.GetInt32(7), r.GetInt32(8), r.GetInt32(9), r.GetInt64(10), r.GetInt64(11), StackBlobs.Read(r, 12),
+        r.IsDBNull(14) ? null : r.GetString(14), r.IsDBNull(15) ? null : r.GetString(15));
 }

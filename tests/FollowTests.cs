@@ -227,7 +227,7 @@ static class FollowTests
         {
             conn.Open();
             using var cmd = conn.CreateCommand();
-            cmd.CommandText = "UPDATE stacks SET fp = NULL WHERE length(blob) = 0; DELETE FROM meta WHERE key = 'follow_codeonly';"
+            cmd.CommandText = "UPDATE stacks SET fp = NULL WHERE length(blob) = 0 AND blob_id IS NULL; DELETE FROM meta WHERE key = 'follow_codeonly';"
                 + " INSERT OR REPLACE INTO meta(key, value) VALUES('follow_end', '15'), ('follow_done', '15');";
             cmd.ExecuteNonQuery();
         }
