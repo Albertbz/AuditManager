@@ -295,6 +295,8 @@ internal sealed class CaptureInventory : IDisposable
         {
             if (p == null) continue;
             WatchBlock(snap, p);
+            // The items of a large block are kept where the block itself stands, whichever part was clicked
+            WatchBlock(snap, LargeBlocks.MainPos(sapi.World, p));
             if (!IsPile(ba.GetBlockEntity(p))) continue;
             // The whole column, and the spot above it for a new pile
             for (int i = 1; i <= MaxPileColumn && p.Y + i < ba.MapSizeY; i++)
@@ -1014,7 +1016,7 @@ internal sealed class CaptureInventory : IDisposable
             var p = packet?.HandInteraction;
             if (p == null || ConnectedClients.PlayerOf(client) is not { } player) return;
             var pos = new BlockPos(p.X, p.Y, p.Z);
-            __state = BeginBlockSnapshot(player, pos, pos);
+            __state = BeginBlockSnapshot(player, Instance is { } self ? LargeBlocks.MainPos(self.sapi.World, pos) : pos, pos);
         }
         catch (Exception e) { Instance?.sapi.Logger.Debug("[auditmanager] block interaction snapshot failed: {0}", e.Message); }
     }

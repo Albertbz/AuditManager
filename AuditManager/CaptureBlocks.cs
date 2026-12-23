@@ -20,7 +20,7 @@ internal sealed class CaptureBlocks : IDisposable
     private readonly Dictionary<string, PendingBreak> pendingBreaks = new();
 
     /// <summary>A break about to happen: its row, and what is needed to tell whether the block was really removed.</summary>
-    private sealed record PendingBreak(AuditRecord Record, int BlockId, CaptureReinforcement.Strength? Reinforced);
+    private sealed record PendingBreak(AuditRecord Record, BlockPos Pos, int BlockId, CaptureReinforcement.Strength? Reinforced);
 
     public CaptureBlocks(ICoreServerAPI sapi, IAuditLog log, AuditConfig config)
     {
@@ -38,8 +38,9 @@ internal sealed class CaptureBlocks : IDisposable
         if (!config.CaptureBlocks || byPlayer == null || blockSel?.Position == null) return;
         try
         {
-            var record = BuildBreakRecord(byPlayer, blockSel.Position.Copy());
-            pendingBreaks[byPlayer.PlayerUID] = new PendingBreak(record, sapi.World.BlockAccessor.GetBlock(blockSel.Position).Id,
+            // Any part of a large block breaks all of it, with what is in it
+            var record = BuildBreakRecord(byPlayer, LargeBlocks.MainPos(sapi.World, blockSel.Position).Copy());
+            pendingBreaks[byPlayer.PlayerUID] = new PendingBreak(record, blockSel.Position.Copy(), sapi.World.BlockAccessor.GetBlock(blockSel.Position).Id,
                 CaptureReinforcement.StrengthAt(sapi, blockSel.Position));
         }
         catch (Exception e)
@@ -89,15 +90,16 @@ internal sealed class CaptureBlocks : IDisposable
 
     /// <summary>True while the player's normal mining break of this block is in progress (already being recorded).</summary>
     internal bool IsPendingBreak(string playerUid, BlockPos pos)
-        => pendingBreaks.TryGetValue(playerUid, out var p) && IsAt(p.Record, pos);
+        => pendingBreaks.TryGetValue(playerUid, out var p) && (p.Pos.Equals(pos) || IsAt(p.Record, pos));
 
     private static bool IsAt(AuditRecord r, BlockPos pos) => r.X == pos.X && r.Y == pos.Y && r.Z == pos.Z;
 
     /// <summary>
     /// The block a player right-clicked, read before the interaction ran (set by <see cref="CaptureDirectEdits"/>).
-    /// DidUseBlock fires after the interaction, when e.g. a picked-up stone is already gone.
+    /// DidUseBlock fires after the interaction, when e.g. a picked-up stone is already gone. For a part of a large block,
+    /// the block is the one it belongs to and MainPos is where that stands.
     /// </summary>
-    [ThreadStatic] internal static (string Uid, BlockPos Pos, int BlockId)? UsedBlockBefore;
+    [ThreadStatic] internal static (string Uid, BlockPos Pos, BlockPos MainPos, int BlockId)? UsedBlockBefore;
 
     /// <summary>
     /// Another mod answered the player's click on this thread in the block's place, so the block itself did nothing
@@ -108,13 +110,19 @@ internal sealed class CaptureBlocks : IDisposable
     private void OnDidBreakBlock(IServerPlayer byPlayer, int oldblockId, BlockSelection blockSel)
     {
         if (!config.CaptureBlocks || byPlayer == null || blockSel?.Position == null) return;
-        if (pendingBreaks.Remove(byPlayer.PlayerUID, out var pending) && IsAt(pending.Record, blockSel.Position))
+        if (pendingBreaks.Remove(byPlayer.PlayerUID, out var pending) && pending.Pos.Equals(blockSel.Position))
         {
             // A reinforced block stays: the game raises the event all the same, but the break only wore the reinforcement down
             if (pending.Reinforced is { } before && sapi.World.BlockAccessor.GetBlock(blockSel.Position).Id == pending.BlockId)
             {
                 CaptureReinforcement.Instance?.RecordWeakened(byPlayer, blockSel.Position, before);
                 return;
+            }
+            // Only this part of a large block came off: the block still stands, with its items in it
+            if (!IsAt(pending.Record, blockSel.Position)
+                && sapi.World.BlockAccessor.GetBlock(LargeBlocks.PosOf(pending.Record)).Code?.ToString() == pending.Record.Target)
+            {
+                pending.Record.Stacks.RemoveAll(s => s.Role == AuditStackRole.Contents);
             }
             log.Record(pending.Record);
             return;
@@ -183,54 +191,50 @@ internal sealed class CaptureBlocks : IDisposable
         string? taken = ClickTakenFrom;
         ClickTakenFrom = null;
         if (!config.CaptureBlockUse || byPlayer == null || blockSel?.Position == null || taken == byPlayer.PlayerUID) return;
-        Block now = sapi.World.BlockAccessor.GetBlock(blockSel.Position);
-        Block block = now;
-        if (UsedBlockBefore is { } before && before.Uid == byPlayer.PlayerUID && before.Pos.Equals(blockSel.Position)
-            && sapi.World.GetBlock(before.BlockId) is { } beforeBlock)
+        Block? was = null;
+        BlockPos? pos = null;
+        if (UsedBlockBefore is { } before && before.Uid == byPlayer.PlayerUID && before.Pos.Equals(blockSel.Position))
         {
-            block = beforeBlock;
+            was = sapi.World.GetBlock(before.BlockId);
+            pos = before.MainPos;
         }
+        pos ??= LargeBlocks.MainPos(sapi.World, blockSel.Position);
+        Block now = sapi.World.BlockAccessor.GetBlock(pos);
+        Block block = was ?? now;
         // The server sets HandUse from the block's OnBlockInteractStart just before this event: BlockInteract means
         // the block responded (a chest opened, a door or lever moved...). Clicks on plain blocks are skipped.
         bool handled = byPlayer.Entity?.Controls?.HandUse == EnumHandInteract.BlockInteract;
         if (!handled && now.Id == block.Id && !config.CaptureIgnoredBlockUse) return;
 
-        // A container the click opened (a trunk's other parts stand for its main block)
-        var opened = now.Id == block.Id ? OpenedContainer(byPlayer, blockSel.Position, now) : null;
-        if (opened != null) block = opened;
-        var record = AuditRecord.Create(opened != null ? AuditActions.ContainerOpen : AuditActions.BlockUse).By(byPlayer).At(blockSel.Position).WithTarget(block.Code?.ToString());
+        // A container the click opened
+        bool opened = now.Id == block.Id && block.Id != 0 && OpenedContainer(byPlayer, pos);
+        var record = AuditRecord.Create(opened ? AuditActions.ContainerOpen : AuditActions.BlockUse).By(byPlayer).At(pos).WithTarget(block.Code?.ToString());
         // The used block as the row's icon
         if (block.Id != 0)
         {
             ItemStack? pick = null;
-            if (!CaptureWrittenWord.IsHolder(sapi.World.BlockAccessor.GetBlockEntity(blockSel.Position)))
+            if (!CaptureWrittenWord.IsHolder(sapi.World.BlockAccessor.GetBlockEntity(pos)))
             {
-                try { pick = block.OnPickBlock(sapi.World, blockSel.Position); } catch { /* block is gone or needs context */ }
+                try { pick = block.OnPickBlock(sapi.World, pos); } catch { /* block is gone or needs context */ }
             }
             record.Stack(AuditStackRole.Container, pick ?? new ItemStack(block), 1);
         }
         // The interaction changed the block (picked up, harvested, opened...): say what it became
-        if (opened == null && now.Id != block.Id) record.WithData("became", now.Code?.ToString());
+        if (!opened && now.Id != block.Id) record.WithData("became", now.Code?.ToString());
         record.Stack(AuditStackRole.Other, byPlayer.InventoryManager?.ActiveHotbarSlot?.Itemstack);
         log.Record(record);
     }
 
     /// <summary>
-    /// The container block a right-click there opened, or null when it opened none. Chests are open on the server by now;
+    /// Whether a right-click on the block there opened it as a container. Chests are open on the server by now;
     /// firepits, querns and barrels are opened by the client, which tells the server just after. Putting something in
     /// instead gives a put row, which replaces this one (<see cref="InteractionFrame"/>).
     /// </summary>
-    private Block? OpenedContainer(IServerPlayer player, BlockPos pos, Block block)
+    private bool OpenedContainer(IServerPlayer player, BlockPos pos)
     {
-        if (block is BlockMultiblock part)
-        {
-            pos = pos.AddCopy(part.OffsetInv.X, part.OffsetInv.Y, part.OffsetInv.Z);
-            block = sapi.World.BlockAccessor.GetBlock(pos);
-        }
         var be = sapi.World.BlockAccessor.GetBlockEntity(pos);
-        bool opened = be is BlockEntityOpenableContainer or BlockEntityBarrel
+        return be is BlockEntityOpenableContainer or BlockEntityBarrel
             || be is IBlockEntityContainer container && (container.Inventory as InventoryBase)?.HasOpened(player) == true;
-        return opened && block.Id != 0 ? block : null;
     }
 
     /// <summary>The block at <paramref name="pos"/> as a stack, to show in a row about it: what picking it gives, else the plain block. Null for air.</summary>
