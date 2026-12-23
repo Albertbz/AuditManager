@@ -2067,6 +2067,42 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         Check(merged.Single().Action == AuditActions.InventoryPut && merged[0].Stacks.Single().Role == AuditStackRole.Put
             && merged[0].Stacks[0].Code == "game:ingot-copper", "a put without block use capture is still a put row");
 
+        // The anvil's line names the work item the ingot became there: the ingot is what left the hand
+        ctx = new InteractionFrame.MergeContext();
+        ctx.Lost.Add(new InteractionFrame.OwnStack { Code = "game:ingot-copper", Data = Data("game:ingot-copper", 1), Remaining = 1 });
+        merged = InteractionFrame.Merge(new List<AuditRecord>
+        {
+            Use("game:anvil-iron"),
+            Line(capture, "{0} Put 1x{1} on to Anvil at {2}.", "Bob", "game:workitem-copper", "10, 20, 30"),
+        }, "uid-bob", null, ctx);
+        row = merged.Single();
+        Check(row.Action == AuditActions.InventoryPut && row.Quantity == 1 && row.Stacks.Single(s => s.Role == AuditStackRole.Put).Code == "game:ingot-copper",
+            "an ingot put on an anvil is a put of the ingot, not of the work item");
+        ctx = new InteractionFrame.MergeContext();
+        foreach (string code in new[] { "game:ingot-copper", "game:stick" }) ctx.Lost.Add(new InteractionFrame.OwnStack { Code = code, Data = Data(code, 1), Remaining = 1 });
+        merged = InteractionFrame.Merge(new List<AuditRecord>
+        {
+            Use("game:anvil-iron"),
+            Line(capture, "{0} Put 1x{1} on to Anvil at {2}.", "Bob", "game:workitem-copper", "10, 20, 30"),
+        }, "uid-bob", null, ctx);
+        Check(merged.Single().Stacks.All(s => s.Role != AuditStackRole.Put), "with two things gone, neither is guessed");
+
+        // Lines of a mod that moves items on a message of its own, outside any action's frame
+        var alone = InteractionFrame.FromLine(Line(capture, "{0} Took 64x{1} from stowed Crate on {2} at {3}.", "Bob", "game:stick", "game:boat-sailed-oak", "10, 20, 30"), null);
+        Check(alone.Action == AuditActions.InventoryTake && alone.Target == "game:boat-sailed-oak" && alone.ActorUid == "uid-bob" && alone.Data?.ContainsKey("entityid") != true
+            && alone is { X: 10, Y: 20, Z: 30 }, "taking from a crate stowed on a boat is a take from the boat");
+        var other = Line(capture, "{0} started a fire at {1}", "Bob", "10, 20, 30");
+        Check(ReferenceEquals(InteractionFrame.FromLine(other, null), other), "other lines stay as they are");
+        var nobody = Line(capture, "{0} Took 1x{1} from Anvil at {2}.", "", "game:hoop-copper", "10, 20, 30");
+        Check(ReferenceEquals(InteractionFrame.FromLine(nobody, null), nobody), "so does a line without a player");
+        CaptureLog.HelveFinishing = true;
+        Check(capture.Parse(EnumLogType.Audit, " Took 1xgame:hoop-copper from Anvil at 10, 20, 30.") == null
+            && capture.Parse(EnumLogType.Audit, "Bob Took 1xgame:hoop-copper from Anvil at 10, 20, 30.") != null, "a helve hammer's line is left out, its craft row has the piece");
+        CaptureLog.HelveFinishing = false;
+
+        Check(CaptureInventory.PosFromId("immersivebackpack-10/110/-20") == (10, 110, -20) && CaptureInventory.PosFromId("mountedbaginv-1-55") == null
+            && CaptureInventory.PosFromId("chest") == null, "a position in an inventory's id is read");
+
         // A stone placed as loose stones: the stone it came from is used up by the block's row
         ctx = new InteractionFrame.MergeContext();
         ctx.Lost.Add(new InteractionFrame.OwnStack { Code = "game:stone-andesite", Data = Data("game:stone-andesite", 1), Remaining = 1 });

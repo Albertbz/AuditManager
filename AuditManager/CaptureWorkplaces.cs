@@ -53,7 +53,8 @@ internal sealed class CaptureWorkplaces : IDisposable
         try
         {
             harmony.Patch(target, prefix: new HarmonyMethod(typeof(CaptureWorkplaces), prefix),
-                postfix: postfix == null ? null : new HarmonyMethod(typeof(CaptureWorkplaces), postfix),
+                // Last, so what other mods write on the finished piece is on it
+                postfix: postfix == null ? null : new HarmonyMethod(typeof(CaptureWorkplaces), postfix) { priority = Priority.Last },
                 finalizer: finalizer == null ? null : new HarmonyMethod(typeof(CaptureWorkplaces), finalizer));
         }
         catch (Exception e)
@@ -86,32 +87,61 @@ internal sealed class CaptureWorkplaces : IDisposable
         return output == null ? null : (Traverse.Create(output).Field("ResolvedItemstack").GetValue() as ItemStack)?.Clone();
     }
 
-    /// <summary>How many of the code the player holds, outside the creative inventory.</summary>
-    private static int Held(IServerPlayer player, AssetLocation code)
+    /// <summary>The player's stacks of the code, outside the creative inventory.</summary>
+    private static Dictionary<ItemSlot, (ItemStack Stack, int Size)> Held(IServerPlayer? player, AssetLocation code)
     {
-        int n = 0;
+        var held = new Dictionary<ItemSlot, (ItemStack, int)>();
+        if (player == null) return held;
         foreach (var inv in player.InventoryManager.InventoriesOrdered)
         {
             if (inv == null || inv.ClassName == GlobalConstants.creativeInvClassName || inv.ClassName == GlobalConstants.groundInvClassName) continue;
             foreach (ItemSlot slot in inv)
             {
-                if (slot?.Itemstack?.Collectible?.Code == code) n += slot.Itemstack.StackSize;
+                if (slot?.Itemstack is { } stack && stack.Collectible?.Code == code) held[slot] = (stack, stack.StackSize);
             }
         }
-        return n;
+        return held;
     }
 
     public sealed class FinishState
     {
-        public IServerPlayer Player = null!;
+        /// <summary>Null when a helve hammer struck it.</summary>
+        public IServerPlayer? Player;
         public BlockPos Pos = null!;
         public string Workplace = "";
         public ItemStack Output = null!;
         public ItemStack? Surface;
         public ItemStack? WorkItem;
-        public int HeldBefore;
+        /// <summary>The player's stacks of the output's code before.</summary>
+        public Dictionary<ItemSlot, (ItemStack Stack, int Size)> HeldBefore = new();
         /// <summary>A frame was opened, so vanilla's line for the piece ("Took 1x... from Anvil") joins the craft row.</summary>
         public bool OwnsFrame;
+    }
+
+    /// <summary>What arrived with the player: how many, and the stack as it is now (a mod may write on it: who made it, how good it is).</summary>
+    private static (int Quantity, ItemStack? Stack) Arrived(IServerPlayer? player, AssetLocation code, Dictionary<ItemSlot, (ItemStack Stack, int Size)> before)
+    {
+        int quantity = 0;
+        ItemStack? stack = null;
+        foreach (var (slot, now) in Held(player, code))
+        {
+            int more = now.Size - before.GetValueOrDefault(slot).Size;
+            before.Remove(slot);
+            quantity += more;
+            if (more > 0) stack ??= now.Stack;
+        }
+        // Moved out of a slot meanwhile
+        foreach (var gone in before.Values) quantity -= gone.Size;
+        return (quantity, stack);
+    }
+
+    /// <summary>The piece dropped at the workplace just now, null when there is none.</summary>
+    private ItemStack? DroppedAt(BlockPos pos, AssetLocation code)
+    {
+        long now = sapi.World.ElapsedMilliseconds;
+        var found = sapi.World.GetNearestEntity(pos.ToVec3d().Add(0.5, 0.5, 0.5), 1.5f, 1.5f,
+            e => e is EntityItem i && i.Itemstack?.Collectible?.Code == code && now - i.itemSpawnedMilliseconds < 250);
+        return (found as EntityItem)?.Itemstack;
     }
 
     public static void FinishPrefix(BlockEntity __instance, IPlayer byPlayer, out FinishState? __state)
@@ -120,7 +150,9 @@ internal sealed class CaptureWorkplaces : IDisposable
         if (Instance is not { } self || !self.config.CaptureCrafting || __instance?.Api?.Side != EnumAppSide.Server) return;
         try
         {
-            if (byPlayer is not IServerPlayer player || RecipeId(__instance) < 0 || OutputOf(__instance) is not { } output) return;
+            var player = byPlayer as IServerPlayer;
+            // Only a helve hammer works without a player
+            if (player == null && (byPlayer != null || __instance is not BlockEntityAnvil) || RecipeId(__instance) < 0 || OutputOf(__instance) is not { } output) return;
             var pos = __instance.Pos.Copy();
             Block block = self.sapi.World.BlockAccessor.GetBlock(pos);
             ItemStack? surface = null;
@@ -132,13 +164,15 @@ internal sealed class CaptureWorkplaces : IDisposable
                 WorkItem = __instance is BlockEntityAnvil ? (Traverse.Create(__instance).Field("workItemStack").GetValue() as ItemStack)?.Clone() : null,
                 HeldBefore = Held(player, output.Collectible.Code),
             };
-            __state.OwnsFrame = InteractionFrame.Begin(self.log, self.sapi.World, player.PlayerUID, pos);
+            if (player != null) __state.OwnsFrame = InteractionFrame.Begin(self.log, self.sapi.World, player.PlayerUID, pos);
+            else CaptureLog.HelveFinishing = true;
         }
         catch (Exception e) { self.Fail("workplace", e); }
     }
 
     public static void FinishFinalizer(FinishState? __state)
     {
+        if (__state?.Player == null) CaptureLog.HelveFinishing = false;
         if (__state?.OwnsFrame == true) InteractionFrame.End();
     }
 
@@ -167,15 +201,16 @@ internal sealed class CaptureWorkplaces : IDisposable
 
             // Where it went: the player's inventory, the block itself, ground storage at the spot, or the ground
             int left = output.StackSize;
-            int given = Math.Clamp(Held(__state.Player, output.Collectible.Code) - __state.HeldBefore, 0, left);
-            if (given > 0) rec.Stack(AuditStackRole.Created, output, given);
+            var arrived = Arrived(__state.Player, output.Collectible.Code, __state.HeldBefore);
+            int given = Math.Clamp(arrived.Quantity, 0, left);
+            if (given > 0) rec.Stack(AuditStackRole.Created, arrived.Stack ?? output, given);
             left -= given;
             if (left > 0)
             {
                 Block now = self.sapi.World.BlockAccessor.GetBlock(__state.Pos);
                 if (output.Class == EnumItemClass.Block && now.Id == output.Block?.Id) rec.Stack(AuditStackRole.Placed, output, left);
                 else if (self.sapi.World.BlockAccessor.GetBlockEntity(__state.Pos) is BlockEntityGroundStorage) rec.Stack(AuditStackRole.MadeInto, output, left);
-                else rec.Stack(AuditStackRole.MadeOnGround, output, left);
+                else rec.Stack(AuditStackRole.MadeOnGround, self.DroppedAt(__state.Pos, output.Collectible.Code) ?? output, left);
             }
             self.log.Record(rec);
         }

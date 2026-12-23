@@ -85,6 +85,15 @@ internal sealed class CaptureLog : IDisposable
     /// </summary>
     internal static bool AttachedOpenRecorded;
 
+    /// <summary>
+    /// A helve hammer may be finishing a piece on this thread: <see cref="CaptureWorkplaces"/> records it, so vanilla's
+    /// line for it, without a player (" Took 1x... from Anvil"), is left out.
+    /// </summary>
+    [ThreadStatic] internal static bool HelveFinishing;
+
+    /// <summary>The world, for lines that are made into rows. Null in tests.</summary>
+    internal IWorldAccessor? World;
+
     public CaptureLog(ILogger logger, IAuditLog log, AuditConfig config, string ownModId, ConcurrentDictionary<string, string> knownPlayers)
     {
         this.logger = logger;
@@ -207,7 +216,7 @@ internal sealed class CaptureLog : IDisposable
             string message = Format(format, args);
             var record = Parse(type, message);
             // Lines logged during a player's action are merged with its other rows (InteractionFrame)
-            if (record != null) log.Record(record);
+            if (record != null) log.Record(InteractionFrame.FromLine(record, World));
         }
         catch (Exception)
         {
@@ -234,6 +243,8 @@ internal sealed class CaptureLog : IDisposable
             body = message.Substring(mod.Length);
             action = AuditActions.ModAudit;
         }
+
+        if (HelveFinishing && body.StartsWith(" Took ", StringComparison.Ordinal)) return null;
 
         // Dead's lines, most without its "[dead]" prefix: the same
         if (CaptureDead.Suppresses(body)) return null;

@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using Vintagestory.API.Common;
 using Vintagestory.API.Common.Entities;
+using Vintagestory.API.Config;
 using Vintagestory.API.MathTools;
 
 namespace AuditManager;
@@ -605,7 +606,7 @@ internal static class InteractionFrame
         {
             target = ctx!.EntityCode;
             container = ctx.EntityGone ? null : ctx.EntityStack;
-            carry["entityid"] = ctx.EntityId.ToString(CultureInfo.InvariantCulture);
+            if (ctx.EntityId != 0) carry["entityid"] = ctx.EntityId.ToString(CultureInfo.InvariantCulture);
             if (!ctx.EntityGone && ctx.EntitySlot != null) carry["slot"] = ctx.EntitySlot;
         }
         else
@@ -695,6 +696,7 @@ internal static class InteractionFrame
     {
         var pool = move.Verb == Verb.Put ? ctx?.Lost : ctx?.Gained;
         if (pool != null && TakeOwn(pool, move.Code, move.Quantity, role) is { } own) return own;
+        if (move.Verb == Verb.Put && ctx != null && move.Quantity > 0 && TakeOnlyLoss(ctx, move.Quantity) is { } other) return other;
         if (move.Quantity > 0 && pickup?.Stacks.FirstOrDefault(s => s.Code == move.Code && s.Quantity == move.Quantity) is { } known)
         {
             return Copy(known, role, known.Quantity);
@@ -714,6 +716,73 @@ internal static class InteractionFrame
         own.Remaining = Math.Max(0, own.Remaining - q);
         if (own.Stack != null) return AuditStackData.From(own.Stack, role, q);
         return own.Data != null ? Copy(own.Data, role, q) : null;
+    }
+
+    /// <summary>
+    /// What left the player's inventory when the line names something else: an ingot put on an anvil lies there as a
+    /// work item, which is what vanilla logs. Null unless it is the only thing that left.
+    /// </summary>
+    private static AuditStackData? TakeOnlyLoss(MergeContext ctx, int quantity)
+    {
+        // (a tool that only changed shows up as both lost and gained)
+        var left = ctx.Lost.Where(o => o.Remaining > 0 && !ctx.Gained.Any(g => g.Code == o.Code)).Take(2).ToList();
+        return left.Count == 1 ? TakeOwn(ctx.Lost, left[0].Code, Math.Min(quantity, left[0].Remaining), AuditStackRole.Put) : null;
+    }
+
+    /// <summary>"Bob Took 64xgame:stick from stowed Crate on game:boat-sailed-oak at ...": the entity the crate is on.</summary>
+    private static readonly Regex OnEntityRegex = new(@" on (?<entity>[^\s:]+:\S+) at ", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private const int EntityReach = 16;
+
+    /// <summary>
+    /// The row for a put or take line about an entity, logged outside any action's frame (a mod that moves items on a
+    /// message of its own: crates stowed on boats): there is no structured row for it, so the line is made into one.
+    /// Any other line comes back as it is.
+    /// </summary>
+    internal static AuditRecord FromLine(AuditRecord line, IWorldAccessor? world)
+    {
+        if (current != null || line.Action != AuditActions.VanillaAudit || line.ActorUid == null || line.Text == null) return line;
+        if (ParseMoves(line.Text) is not [{ Verb: not Verb.PickedUp, Quantity: > 0 } move]) return line;
+        if (OnEntityRegex.Match(line.Text) is not { Success: true } on) return line;
+        // The world is only read on the thread that changes it
+        if (world != null && Environment.CurrentManagedThreadId != RuntimeEnv.ServerMainThreadId) return line;
+        string code = on.Groups["entity"].Value;
+        var ctx = new MergeContext { EntityCode = code };
+        if (line.HasPosition && world?.GetNearestEntity(new Vec3d(line.X + 0.5, line.Y + 0.5, line.Z + 0.5), EntityReach, EntityReach, e => e.Code?.ToString() == code) is { } entity)
+        {
+            ctx.EntityId = entity.EntityId;
+            ctx.EntityPos = entity.Pos?.AsBlockPos;
+            try { ctx.EntityStack = AuditStackData.From(CaptureInventory.EntityStack(entity), AuditStackRole.Container, 1); }
+            catch { /* no item stands for it */ }
+        }
+        if (world != null && HeldLike(world, line.ActorUid, move.Code) is { } same)
+        {
+            (move.Verb == Verb.Put ? ctx.Lost : ctx.Gained).Add(new OwnStack { Code = move.Code, Stack = same, Remaining = move.Quantity });
+        }
+        return Merge(new List<AuditRecord> { line }, line.ActorUid, world, ctx)[0];
+    }
+
+    /// <summary>A stack of the code the player has, with its attributes. Null when they have none, or several that differ.</summary>
+    private static ItemStack? HeldLike(IWorldAccessor world, string uid, string code)
+    {
+        try
+        {
+            ItemStack? found = null;
+            foreach (var inv in world.PlayerByUid(uid)?.InventoryManager?.InventoriesOrdered ?? Enumerable.Empty<IInventory>())
+            {
+                if (inv == null || inv.ClassName is GlobalConstants.creativeInvClassName or GlobalConstants.groundInvClassName) continue;
+                foreach (ItemSlot slot in inv)
+                {
+                    if (slot?.Itemstack is not { } stack || !SameCode(stack.Collectible?.Code?.ToString(), code)) continue;
+                    if (found != null && !found.Equals(world, stack, GlobalConstants.IgnoredStackAttributes)) return null;
+                    found = stack;
+                }
+            }
+            return found;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>The same collectible code, with or without the "game:" domain.</summary>

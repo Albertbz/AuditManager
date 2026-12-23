@@ -218,7 +218,10 @@ internal sealed class CaptureInventory : IDisposable
     /// A block's inventory. Item piles (coal, ingots, planks...), tool racks, bloomeries and some mod blocks keep
     /// theirs in a field without being a container.
     /// </summary>
-    private IInventory? ContainerAt(BlockPos pos) => sapi.World.BlockAccessor.GetBlockEntity(pos) switch
+    private IInventory? ContainerAt(BlockPos pos) => InventoryOf(sapi.World.BlockAccessor.GetBlockEntity(pos));
+
+    /// <summary>The inventory a block entity keeps its items in, also one that isn't a container to the game (a tool rack).</summary>
+    internal static IInventory? InventoryOf(BlockEntity? blockEntity) => blockEntity switch
     {
         IBlockEntityContainer c => c.Inventory,
         BlockEntityItemPile pile => pile.inventory,
@@ -389,7 +392,16 @@ internal sealed class CaptureInventory : IDisposable
         }
 
         // A craft is recorded on its own: leave out the grid and the crafted items where they arrived
-        if (crafted != null && RemoveCrafted(changed, crafted)) cursorOrigins[player.PlayerUID] = new CursorOrigin { From = "crafted" };
+        if (crafted != null)
+        {
+            if (RemoveCrafted(changed, crafted, out var madeInto)) cursorOrigins[player.PlayerUID] = new CursorOrigin { From = "crafted" };
+            if (madeInto != null)
+            {
+                var place = PlaceOf(madeInto, snap.Entities.GetValueOrDefault(madeInto), snap.Blocks.TryGetValue(madeInto, out var at) ? at : null, player.Entity?.Pos.Dimension ?? 0);
+                crafted.Container = rec => AtContainer(rec, madeInto, place, player);
+            }
+            CaptureCrafting.Store(crafted);
+        }
 
         foreach (var (inv, isCursor, changes) in changed)
         {
@@ -615,10 +627,14 @@ internal sealed class CaptureInventory : IDisposable
 
     /// <summary>
     /// Leaves the crafting grid out of the changes, and takes the crafted items off the slots they arrived in (the
-    /// cursor first, then the player's own slots, then anything else). True when some arrived on the cursor.
+    /// cursor first, then the player's own slots, then the container a shift-click put them in). True when some arrived
+    /// on the cursor.
     /// </summary>
-    private bool RemoveCrafted(List<(IInventory Inv, bool IsCursor, List<SlotChange> Changes)> changed, CaptureCrafting.Batch crafted)
+    /// <param name="into">The container some were crafted into: the craft's row says so. Another one filled by the same
+    /// click keeps its own put row.</param>
+    private bool RemoveCrafted(List<(IInventory Inv, bool IsCursor, List<SlotChange> Changes)> changed, CaptureCrafting.Batch crafted, out IInventory? into)
     {
+        into = null;
         changed.RemoveAll(c => c.Inv is InventoryCraftingGrid);
         bool toCursor = false;
         var order = changed.OrderBy(c => c.IsCursor ? 0 : c.Inv is InventoryBasePlayer ? 1 : 2).ToList();
@@ -628,8 +644,10 @@ internal sealed class CaptureInventory : IDisposable
             // Matched exactly first, then by code (merging into a stack can change attributes such as freshness)
             for (int pass = 0; pass < 2 && left > 0; pass++)
             {
-                foreach (var (_, isCursor, changes) in order)
+                foreach (var (inv, isCursor, changes) in order)
                 {
+                    bool container = inv is not InventoryBasePlayer;
+                    if (container && into != null && !ReferenceEquals(into, inv)) continue;
                     foreach (var c in changes)
                     {
                         if (left <= 0) break;
@@ -642,6 +660,9 @@ internal sealed class CaptureInventory : IDisposable
                         c.Quantity -= take;
                         left -= take;
                         if (isCursor) toCursor = true;
+                        if (!container) continue;
+                        into = inv;
+                        made.Into += take;
                     }
                 }
             }
@@ -677,7 +698,72 @@ internal sealed class CaptureInventory : IDisposable
     private void RecordExternal(IServerPlayer player, IInventory inv, List<Delta> deltas, Entity? entity,
         (BlockPos Pos, string? Code, ItemStack? Stack)? blockBefore = null)
     {
-        var pos = (inv as InventoryBase)?.Pos ?? blockBefore?.Pos;
+        var place = PlaceOf(inv, entity, blockBefore, player.Entity?.Pos.Dimension ?? 0);
+
+        AuditRecord Make(string action) => AtContainer(AuditRecord.Create(action).By(player), inv, place, player)
+            .WithTarget(place.TargetCode ?? inv.InventoryID);
+
+        bool ground = place.Ground;
+        AuditRecord? taken = null, put = null;
+        int takenQty = 0, putQty = 0;
+        foreach (var d in deltas)
+        {
+            if (d.Quantity < 0)
+            {
+                taken ??= Make(ground ? AuditActions.GroundTake : AuditActions.InventoryTake);
+                taken.Stack(AuditStackRole.Taken, d.Stack, -d.Quantity);
+                takenQty -= d.Quantity;
+            }
+            else
+            {
+                put ??= Make(ground ? AuditActions.GroundPut : AuditActions.InventoryPut);
+                put.Stack(AuditStackRole.Put, d.Stack, d.Quantity);
+                putQty += d.Quantity;
+            }
+        }
+        if (taken != null) log.Record(taken.Qty(takenQty));
+        if (put != null) log.Record(put.Qty(putQty));
+    }
+
+    /// <summary>Where and what a container outside the player's own inventories is.</summary>
+    private readonly record struct Place(BlockPos? Pos, Entity? Entity, string? TargetCode, ItemStack? Stack, string? Spot, bool Ground);
+
+    /// <summary>
+    /// The position of an inventory's block. A mod's block may leave it unset (Immersive Modular Backpacks' placed bags):
+    /// then from the inventory's id, which ends with it ("immersivebackpack-10/110/20"), when the block there has this inventory.
+    /// </summary>
+    private BlockPos? PosOf(IInventory inv, int dimension)
+    {
+        if ((inv as InventoryBase)?.Pos is { } known) return known;
+        if (PosFromId(inv.InventoryID) is not { } at) return null;
+        var pos = new BlockPos(at.X, at.Y, at.Z, dimension);
+        return ReferenceEquals(ContainerAt(pos), inv) ? pos : null;
+    }
+
+    internal static (int X, int Y, int Z)? PosFromId(string? id)
+    {
+        int dash = id?.IndexOf('-') ?? -1;
+        if (dash < 0) return null;
+        var parts = id!.Substring(dash + 1).Split('/');
+        return parts.Length == 3 && int.TryParse(parts[0], out int x) && int.TryParse(parts[1], out int y) && int.TryParse(parts[2], out int z) ? (x, y, z) : null;
+    }
+
+    /// <summary>Puts a row at the container, with the container on it.</summary>
+    private static AuditRecord AtContainer(AuditRecord r, IInventory inv, Place place, IServerPlayer player)
+    {
+        r.WithData("inventory", inv.InventoryID).Stack(AuditStackRole.Container, place.Stack, 1);
+        if (place.Entity != null)
+        {
+            r.WithData("entityid", place.Entity.EntityId);
+            CaptureDead.AddCorpse(r, place.Entity);
+        }
+        if (place.Spot != null) r.WithData("slot", place.Spot);
+        return place.Pos != null ? r.At(place.Pos) : place.Entity != null ? r.At(place.Entity) : r.At(player.Entity);
+    }
+
+    private Place PlaceOf(IInventory inv, Entity? entity, (BlockPos Pos, string? Code, ItemStack? Stack)? blockBefore, int dimension = 0)
+    {
+        var pos = PosOf(inv, dimension) ?? blockBefore?.Pos;
         Block? block = pos != null ? sapi.World.BlockAccessor.GetBlock(pos) : null;
         string? targetCode = block?.Id > 0 ? block.Code?.ToString() : null;
 
@@ -715,39 +801,7 @@ internal sealed class CaptureInventory : IDisposable
         // Ground storage is items set down on the ground, as vanilla calls it, not a container: no container icon
         bool ground = AuditActions.IsOnGround(targetCode);
         if (ground) containerStack = null;
-
-        AuditRecord Make(string action)
-        {
-            var r = AuditRecord.Create(action).By(player).WithTarget(targetCode ?? inv.InventoryID).WithData("inventory", inv.InventoryID)
-                .Stack(AuditStackRole.Container, containerStack, 1);
-            if (entity != null)
-            {
-                r.WithData("entityid", entity.EntityId);
-                CaptureDead.AddCorpse(r, entity);
-            }
-            if (slotCode != null) r.WithData("slot", slotCode);
-            return pos != null ? r.At(pos) : entity != null ? r.At(entity) : r.At(player.Entity);
-        }
-
-        AuditRecord? taken = null, put = null;
-        int takenQty = 0, putQty = 0;
-        foreach (var d in deltas)
-        {
-            if (d.Quantity < 0)
-            {
-                taken ??= Make(ground ? AuditActions.GroundTake : AuditActions.InventoryTake);
-                taken.Stack(AuditStackRole.Taken, d.Stack, -d.Quantity);
-                takenQty -= d.Quantity;
-            }
-            else
-            {
-                put ??= Make(ground ? AuditActions.GroundPut : AuditActions.InventoryPut);
-                put.Stack(AuditStackRole.Put, d.Stack, d.Quantity);
-                putQty += d.Quantity;
-            }
-        }
-        if (taken != null) log.Record(taken.Qty(takenQty));
-        if (put != null) log.Record(put.Qty(putQty));
+        return new Place(pos, entity, targetCode, containerStack, slotCode, ground);
     }
 
     private Entity? EntityOf(IInventory inv)
@@ -875,14 +929,17 @@ internal sealed class CaptureInventory : IDisposable
         var self = Instance;
         if (self == null || !self.config.CaptureInventory) return;
         var crafted = CaptureCrafting.EndBatch();
-        if (__state == null) return;
         try
         {
-            self.Diff(__state, crafted);
+            if (__state != null) self.Diff(__state, crafted);
         }
         catch (Exception e)
         {
             self.sapi.Logger.Debug("[auditmanager] inventory diff failed: {0}", e.Message);
+        }
+        finally
+        {
+            CaptureCrafting.Store(crafted);
         }
     }
 
