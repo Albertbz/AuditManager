@@ -328,6 +328,15 @@ internal static class InteractionFrame
     {
         if (playerUid == null || rows.Count == 0) return rows;
         var mine = rows.Where(r => r.ActorUid == playerUid).ToList();
+        // A purchase by right-click at a stall (CaptureVinconomy) has all the click did: what it took out of the stall and
+        // put into its register is what was bought and paid
+        // (a trade with a trader has the trader as its entity)
+        if (mine.Any(r => AuditActions.IsStallTrade(r.Action, r.Data?.ContainsKey("entityid") == true ? 1 : 0, r.HasPosition)
+            && r.Stacks.Any(s => s.Role == AuditStackRole.Container)))
+        {
+            return rows.Where(r => r.ActorUid != playerUid
+                || !(IsBlockUse(r) || AuditActions.IsPut(r.Action) || AuditActions.IsTake(r.Action) || r.Action == AuditActions.ItemPickup)).ToList();
+        }
         var transfers = mine.Where(r => AuditActions.IsPut(r.Action) || AuditActions.IsTake(r.Action)).ToList();
         var use = mine.FirstOrDefault(r => IsBlockUse(r));
         var lines = new List<(AuditRecord Line, List<Moved> Moves)>();

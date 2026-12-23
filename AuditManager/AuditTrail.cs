@@ -328,6 +328,30 @@ public sealed class AuditTrail
     };
 
     /// <summary>
+    /// <see cref="KindBefore"/> of a purchase at a player's stall (<see cref="AuditActions.IsStallTrade"/>), a block that
+    /// keeps its goods like a chest, where a trader's come and go with the entity.
+    /// </summary>
+    public static Kind StallKindBefore(AuditStackRole role, string? data) => role switch
+    {
+        AuditStackRole.Bought or AuditStackRole.Contents => HasKey(data, AuditActions.AdminShop) ? Kind.Origin : Kind.Container,
+        _ => KindBefore(role, AuditActions.Trade),
+    };
+
+    /// <summary><see cref="KindAfter"/> of a purchase at a player's stall. What the buyer had no room for fell on the ground.</summary>
+    public static Kind StallKindAfter(AuditStackRole role) => role switch
+    {
+        AuditStackRole.Sold => Kind.Container,
+        AuditStackRole.Contents => Kind.Ground,
+        _ => KindAfter(role, AuditActions.Trade),
+    };
+
+    private static bool HasKey(string? data, string key) => data != null && data.Contains($"\"{key}\":", StringComparison.Ordinal);
+
+    /// <summary>The holder of a purchase's stack: its goods and payment can be in the shop's register instead of the stall.</summary>
+    private static Holder StallHolder(Kind kind, Row r, string register)
+        => kind == Kind.Container && BlockAt(r.Data, register) is { } at ? new Holder(Kind.Container, 0, at.Dim, at.X, at.Y, at.Z) : HolderOf(kind, r);
+
+    /// <summary>
     /// The holder the row took the stack out of. A block placed in creative mode is a copy: the held stack stays, so
     /// the block starts a trail of its own. What a workplace made was made out of what was put there.
     /// </summary>
@@ -345,6 +369,7 @@ public sealed class AuditTrail
         {
             return new Holder(Kind.Container, 0, r.Dim, r.X, r.Y, r.Z, Transforms: true, MadeOnly: true);
         }
+        if (AuditActions.IsStallTrade(r.Action, r.EntityId, r.HasPos)) return StallHolder(StallKindBefore(r.Role, r.Data), r, AuditActions.StockFrom);
         return HolderOf(KindBefore(r.Role, r.Action), r);
     }
 
@@ -380,19 +405,24 @@ public sealed class AuditTrail
     }
 
     /// <summary>Where a fallen block was before, from its row's "from" ("x,y,z,dim").</summary>
-    private static (int X, int Y, int Z, int Dim)? FellFrom(string? data)
+    private static (int X, int Y, int Z, int Dim)? FellFrom(string? data) => BlockAt(data, "from");
+
+    /// <summary>The block position ("x,y,z,dim") in a row's data.</summary>
+    private static (int X, int Y, int Z, int Dim)? BlockAt(string? data, string key)
     {
-        const string Key = "\"from\":\"";
-        int at = data?.IndexOf(Key, StringComparison.Ordinal) ?? -1;
+        string mark = $"\"{key}\":\"";
+        int at = data?.IndexOf(mark, StringComparison.Ordinal) ?? -1;
         if (at < 0) return null;
-        int start = at + Key.Length, end = data!.IndexOf('"', start);
+        int start = at + mark.Length, end = data!.IndexOf('"', start);
         var parts = end < 0 ? Array.Empty<string>() : data.Substring(start, end - start).Split(',');
         return parts.Length == 4 && int.TryParse(parts[0], out int x) && int.TryParse(parts[1], out int y)
             && int.TryParse(parts[2], out int z) && int.TryParse(parts[3], out int dim) ? (x, y, z, dim) : null;
     }
 
     /// <summary>The holder the row put the stack into.</summary>
-    internal static Holder After(Row r) => HolderOf(KindAfter(r.Role, r.Action), r);
+    internal static Holder After(Row r) => AuditActions.IsStallTrade(r.Action, r.EntityId, r.HasPos)
+        ? StallHolder(StallKindAfter(r.Role), r, AuditActions.PaidTo)
+        : HolderOf(KindAfter(r.Role, r.Action), r);
 
     private static Holder HolderOf(Kind kind, Row r) => kind switch
     {
@@ -416,6 +446,10 @@ public sealed class AuditTrail
     private static readonly string CorpseSpills = $"{Act(AuditActions.DeadLootAll)}, {Act(AuditActions.DeadReturn)}, {Act(AuditActions.DeadExpire)}";
     /// <summary>The ids of <see cref="AuditActions.ConsumesFromBlock"/>.</summary>
     private static readonly string BlockConsumes = $"IFNULL({Act(AuditActions.WrittenWordWear)}, 0), IFNULL({Act(AuditActions.ThieveryBlast)}, 0), IFNULL({Act(AuditActions.ThieveryKey)}, 0)";
+    /// <summary>A purchase at a stall (<see cref="AuditActions.IsStallTrade"/>).</summary>
+    private static readonly string StallTrade = $"e.action_id = {Act(AuditActions.Trade)} AND e.entity_id IS NULL";
+    /// <summary>The purchase's goods or payment were in the block at the position: the stall, or the register its data names (<paramref name="key"/>).</summary>
+    private static string InStall(string key, string param) => $"({AtPos} AND IFNULL(e.data, '') NOT LIKE '%\"{key}\":%' OR e.data LIKE {param})";
     private const string AtPos = "e.has_pos = 1 AND e.dim = $dim AND e.x = $x AND e.y = $y AND e.z = $z";
 
     /// <summary>
@@ -458,17 +492,23 @@ public sealed class AuditTrail
                 {
                     at = AtPos;
                     AddPos(cmd, holder.Dim, holder.X, holder.Y, holder.Z);
+                    cmd.Parameters.AddWithValue("$register", $"%\"{(outOf ? AuditActions.StockFrom : AuditActions.PaidTo)}\":\"{holder.X},{holder.Y},{holder.Z},{holder.Dim}\"%");
                 }
                 where.Add(outOf
                     // A full container taken or carried away takes its contents with it
                     ? $"(s.role = {R(AuditStackRole.Taken)} AND {at} AND e.action_id IS NOT {Act(AuditActions.PlayerEquip)} OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryTake)}, {Act(AuditActions.GroundTake)}, {Act(AuditActions.CarryPickup)}, {Act(AuditActions.WrittenWordDrop)}, {CorpseSpills}) AND {at}"
                         // A Written Word sheet that wore away where it was, what a blast destroyed in a chest
                         + $" OR s.role = {R(AuditStackRole.Consumed)} AND e.action_id IN ({BlockConsumes}) AND {at}"
+                        // Sold at a stall, unless an admin shop made it
+                        + (holder.EntityId != 0 ? "" : $" OR s.role IN ({R(AuditStackRole.Bought)},{R(AuditStackRole.Contents)}) AND {StallTrade}"
+                            + $" AND IFNULL(e.data, '') NOT LIKE '%\"{AuditActions.AdminShop}\":%' AND {InStall(AuditActions.StockFrom, "$register")}")
                         // The entity itself picked up
                         + (holder.EntityId == 0 ? $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({BlockSpills}) AND {AtPos}"
                             : $" OR s.role = {R(AuditStackRole.PickedUp)} AND {at}") + ")"
                     : $"(s.role = {R(AuditStackRole.Put)} AND {at} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)} AND e.action_id IS NOT {Act(AuditActions.PlayerEquip)}"
                         + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryPut)}, {Act(AuditActions.GroundPut)}, {Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}) AND {at}"
+                        // Paid at a stall
+                        + (holder.EntityId != 0 ? "" : $" OR s.role = {R(AuditStackRole.Sold)} AND {StallTrade} AND {InStall(AuditActions.PaidTo, "$register")}")
                         + $" OR s.role = {R(AuditStackRole.MadeInto)} AND {at})");
                 return where;
             case Kind.Ground:
@@ -483,7 +523,7 @@ public sealed class AuditTrail
                     // (an entity picked up whole never lay there as an item)
                     ? $"s.role = {R(AuditStackRole.PickedUp)} AND e.entity_id IS NULL"
                     // Dropped items, a death's or broken container's contents, and broken blocks themselves
-                    : $"(s.role IN ({R(AuditStackRole.Dropped)},{R(AuditStackRole.MadeOnGround)}) OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.PlayerDeath)}, {BlockSpills}, {Act(AuditActions.WrittenWordDrop)}, {Act(AuditActions.ThieveryPickpocket)}, {Act(AuditActions.PlayerEquip)}, {CorpseSpills})"
+                    : $"(s.role IN ({R(AuditStackRole.Dropped)},{R(AuditStackRole.MadeOnGround)}) OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.PlayerDeath)}, {BlockSpills}, {Act(AuditActions.WrittenWordDrop)}, {Act(AuditActions.ThieveryPickpocket)}, {Act(AuditActions.PlayerEquip)}, {Act(AuditActions.Trade)}, {CorpseSpills})"
                         + $" OR s.role = {R(AuditStackRole.Broken)} AND e.action_id = {Act(AuditActions.BlockBreak)})");
                 return where;
             case Kind.Trader:

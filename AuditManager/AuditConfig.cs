@@ -86,6 +86,11 @@ public sealed class AuditConfig
     /// (only when it is installed). It logs none of them itself, so off means they are not recorded at all.
     /// </summary>
     public bool CaptureThievery { get; set; } = true;
+    /// <summary>
+    /// Purchases at the stalls of the Vinconomy mod (only when it is installed). It logs none itself, so off means that a
+    /// purchase only shows as the stall being opened or used.
+    /// </summary>
+    public bool CaptureVinconomy { get; set; } = true;
 
     /// <summary>
     /// Vanilla audit lines that start with one of these (after the player name) are skipped, because the
