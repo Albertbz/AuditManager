@@ -33,15 +33,71 @@ public static class StackFingerprint
         // Thievery's mark on a lockpick while it is used. It is taken off again right after, so stored stacks hardly ever
         // have it: not worth a new Version, which goes through every stored stack
         CaptureThievery.SessionKey,
+
+        // What mods write on an item while it is handled, and take off or change again as it goes from holder to holder.
+        // Immersive Modular Backpacks: hides a worn bag while it is in the hand
+        "immersiveBackpacksHideAttachmentWhileSelected",
+        // AllTheStats: who touched a hot ingot last
+        "ATS:HotItemLastTouchedUID",
+        // Dropped when the item is placed as a block, and given back when it is picked up
+        "quality", "chiselPickupFacing", "slabPlaceMode", "collected",
+        // Worked out from a chiseled block's shape, or how it (or a work item) is turned
+        "sideSolid", "sideAlmostSolid", "emitSideAo", "groundSnowCuboids", "rotation",
+        // How a tool is set, and what it remembers of the last use (Chisel Tools keeps its undo and copied block on the tool)
+        "materialId", "lastToolMode", "loggingmodAxeMode", "sawmode", "undopositionX", "undopositionY", "undopositionZ", "undovoxels", "undomats",
+        "copiedblockvoxels", "copiedmateriallist", "copiedblockcodes", "copiedblockname", "materialpasteok",
+        // A fishing pole's line, and how long a can has watered or meat has smoked
+        "fishing", "fishingBait", "ropeHeldByEntityId", "bobberEntityId", "clothId", "wateringSeconds", "smokingTime",
+        // Written Word sheets and books wear
+        "wear", "wearseed", "lossfront", "lossback", "pagewear",
+        // How much of a pie is left and how its top was cut, what an Eternal Stew bowl or a crucible holds
+        "bakeable", "pieSize", "topCrustType", "esServingPayload", "esVisualDescriptor", "esWarmBonusC", "units", "output", "fstats:poured",
+        // Itemizer's lock against renaming, StoneQuarry's workaround for stacking
+        "itemizerLocked", "itemizerLockedBy", "itemstackequalhack",
     };
+
+    /// <summary>
+    /// More attributes to leave out, from the server's config (<see cref="AuditConfig.TrailIgnoredAttributes"/>): for
+    /// mods not known here. Set once, before the database is opened.
+    /// </summary>
+    internal static IReadOnlySet<string> ExtraIgnoredKeys { get; private set; } = new HashSet<string>();
+
+    internal static void SetExtraIgnoredKeys(IEnumerable<string>? keys) => ExtraIgnoredKeys = new HashSet<string>(
+        (keys ?? Array.Empty<string>()).Select(k => k?.Trim() ?? "").Where(k => k.Length > 0 && !k.Contains(KeySeparator) && !IgnoredKeys.Contains(k)), StringComparer.Ordinal);
+
+    private const char KeySeparator = '|';
+
+    /// <summary>What the game itself leaves out when it compares stacks. Mods add to its list.</summary>
+    private static readonly HashSet<string> VanillaKeys = new(StringComparer.Ordinal) { "temperature", "toolMode", "renderVariant", "transitionstate" };
+
+    /// <summary>
+    /// The keys left out on this server on top of <see cref="IgnoredKeys"/>: the config's, and those other mods have the
+    /// game ignore (who forged an item and how good it is). Another set of mods means other fingerprints, so they are part
+    /// of the <see cref="Signature"/>.
+    /// </summary>
+    internal static IEnumerable<string> RuntimeKeys => ExtraIgnoredKeys.Concat((GlobalConstants.IgnoredStackAttributes ?? Array.Empty<string>())
+        .Where(k => !string.IsNullOrEmpty(k) && !k.Contains(KeySeparator) && !VanillaKeys.Contains(k) && !IgnoredKeys.Contains(k))).Distinct();
 
     /// <summary>
     /// Raised whenever <see cref="IgnoredKeys"/> changes: stored fingerprints of stacks with the newly ignored keys
     /// (<see cref="VersionKeys"/>) are then worked out again in the background (see AuditDbWriter.BackfillFollow).
     /// </summary>
-    public const int Version = 5;
+    public const int Version = 6;
     /// <summary>The keys ignored since version 1, which stored stacks are searched for.</summary>
-    public static readonly string[] VersionKeys = { "contents", "recipeCode", "quantityServings", "sealed", "carryonbackup", "condition", "placed_addons" };
+    public static readonly string[] VersionKeys = IgnoredKeys.Except(new[] { "durability", "backpack", CaptureThievery.SessionKey }).ToArray();
+
+    /// <summary>What the stored fingerprints were made with: the version, and the <see cref="RuntimeKeys"/>.</summary>
+    internal static string Signature => SignatureOf(Version, RuntimeKeys);
+
+    internal static string SignatureOf(int version, IEnumerable<string> extraKeys) =>
+        string.Join(KeySeparator, extraKeys.OrderBy(k => k, StringComparer.Ordinal).Prepend(version.ToString()));
+
+    internal static (int Version, string[] ExtraKeys) ReadSignature(string? signature)
+    {
+        var parts = (signature ?? "").Split(KeySeparator);
+        int.TryParse(parts[0], out int version);
+        return (version, parts.Skip(1).ToArray());
+    }
 
     private const int MaxDepth = 16;
     private const int MinStackBytes = 12;
@@ -103,7 +159,7 @@ public static class StackFingerprint
     }
 
     private static bool Ignored(string key) =>
-        IgnoredKeys.Contains(key) || Array.IndexOf(GlobalConstants.IgnoredStackAttributes, key) >= 0;
+        IgnoredKeys.Contains(key) || ExtraIgnoredKeys.Contains(key) || Array.IndexOf(GlobalConstants.IgnoredStackAttributes, key) >= 0;
 
     private static ulong MixAttr(ulong h, IAttribute attr, int depth)
     {

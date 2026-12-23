@@ -49,12 +49,17 @@ internal sealed class CaptureCrafting : IDisposable
         public readonly List<Delta> Consumed = new();
         public readonly List<Delta> Created = new();
         public bool Any => Consumed.Count > 0 || Created.Count > 0;
+        /// <summary>The open container a shift-click crafted into: puts it on the row. See <see cref="Delta.Into"/>.</summary>
+        public Action<AuditRecord>? Container;
+        public bool Stored;
     }
 
     internal sealed class Delta
     {
         public ItemStack Stack = null!;
         public int Quantity;
+        /// <summary>How many of the made items went straight into the container (<see cref="Batch.Container"/>), not to the player.</summary>
+        public int Into;
     }
 
     [ThreadStatic] private static Frame? frame;
@@ -109,14 +114,23 @@ internal sealed class CaptureCrafting : IDisposable
         batch = Instance != null && Instance.config.CaptureCrafting ? new Batch() : null;
     }
 
-    /// <summary>Records the held crafts as one row and returns them, so the inventory diff can leave them out.</summary>
+    /// <summary>
+    /// Returns the held crafts, so the inventory diff can leave them out and say what went into a container. The caller
+    /// records them as one row with <see cref="Store"/>.
+    /// </summary>
     internal static Batch? EndBatch()
     {
         var b = batch;
         batch = null;
-        if (b == null || !b.Any) return null;
+        return b == null || !b.Any ? null : b;
+    }
+
+    /// <summary>Records the crafts, once.</summary>
+    internal static void Store(Batch? b)
+    {
+        if (b == null || b.Stored) return;
+        b.Stored = true;
         Instance?.Flush(b);
-        return b;
     }
 
     /// <summary>A craft is being made on this thread.</summary>
@@ -253,10 +267,12 @@ internal sealed class CaptureCrafting : IDisposable
             var main = b.Created.OrderByDescending(d => d.Quantity).FirstOrDefault();
             var rec = AuditRecord.Create(AuditActions.Craft).By(b.Player).At(b.Player.Entity)
                 .WithTarget(main?.Stack.Collectible?.Code?.ToString() ?? "craftinggrid");
+            b.Container?.Invoke(rec);
             int total = 0;
             foreach (var d in b.Created)
             {
-                rec.Stack(AuditStackRole.Created, d.Stack, d.Quantity);
+                if (d.Quantity > d.Into) rec.Stack(AuditStackRole.Created, d.Stack, d.Quantity - d.Into);
+                if (d.Into > 0) rec.Stack(AuditStackRole.MadeInto, d.Stack, d.Into);
                 total += d.Quantity;
             }
             foreach (var d in b.Consumed) rec.Stack(AuditStackRole.Consumed, d.Stack, d.Quantity);

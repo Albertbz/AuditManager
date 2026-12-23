@@ -71,6 +71,10 @@ internal sealed class CaptureBlocks : IDisposable
         {
             record.WithData("blockentity", be.GetType().Name);
             if (be is IBlockEntityContainer container) record.Contents(container.Inventory);
+            // The piece being worked on lies on the anvil outside any inventory
+            else if (be is BlockEntityAnvil anvil) record.Stack(AuditStackRole.Contents, anvil.WorkItemStack);
+            // Tool racks and mods' racks and stands: an inventory the game doesn't count as a container (a pile is the items themselves)
+            else if (be is not BlockEntityItemPile) record.Contents(CaptureInventory.InventoryOf(be) is var kept and not InventoryBasePlayer ? kept : null);
             // Written Word's piles of sheets and lecterns hold their items outside an inventory
             CaptureWrittenWord.AddHeld(be, record);
             if (config.CaptureBlockEntityData)

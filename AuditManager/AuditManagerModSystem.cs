@@ -179,6 +179,8 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         }
         config.Migrate();
         api.StoreModConfig(config, ConfigFile);
+        StackFingerprint.SetExtraIgnoredKeys(config.TrailIgnoredAttributes);
+        AuditTrail.SetExtraMachines(config.TrailMachines);
 
         RegisterBuiltinActions();
         foreach (var p in api.World.AllPlayers) knownPlayers[p.PlayerName] = p.PlayerUID;
@@ -188,7 +190,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
 
         ConnectedClients.Check(api.Logger);
         harmony = new Harmony(Mod.Info.ModID);
-        var captureLog = new CaptureLog(api.Logger, this, config, Mod.Info.ModID, knownPlayers);
+        var captureLog = new CaptureLog(api.Logger, this, config, Mod.Info.ModID, knownPlayers) { World = api.World };
         captureLog.PatchCommands(harmony);
         captureLog.PatchChat(harmony);
         captures.Add(captureLog);

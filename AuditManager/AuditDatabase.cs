@@ -1948,12 +1948,25 @@ WHERE e.ts BETWEEN $from AND $to AND e.id NOT BETWEEN $lo AND $hi";
     /// </summary>
     private bool RefreshFingerprints(System.Diagnostics.Stopwatch sw, TimeSpan budget, int chunk)
     {
-        int.TryParse(GetMeta(AuditDatabase.FollowFpVersionKey), out int version);
-        if (version >= StackFingerprint.Version) return false;
-        // The progress belongs to one version: a newer one scans again from the start
-        string endKey = AuditDatabase.FollowFpEndKey + StackFingerprint.Version, doneKey = AuditDatabase.FollowFpDoneKey + StackFingerprint.Version;
+        string signature = StackFingerprint.Signature;
+        string? stored = GetMeta(AuditDatabase.FollowFpVersionKey);
+        var (version, storedKeys) = StackFingerprint.ReadSignature(stored);
+        if (version > StackFingerprint.Version || stored == signature) return false;
+        // The progress belongs to one version and set of keys: another one scans again from the start
+        string endKey = AuditDatabase.FollowFpEndKey + signature, doneKey = AuditDatabase.FollowFpDoneKey + signature;
         if (!long.TryParse(GetMeta(endKey), out long end))
         {
+            // From here on the stored ones are a mix. Version 0 says so should the config change back before this is
+            // done, with every extra key any of them was made with
+            storedKeys = storedKeys.Union(StackFingerprint.RuntimeKeys).ToArray();
+            using (var forget = conn.CreateCommand())
+            {
+                forget.CommandText = "DELETE FROM meta WHERE substr(key, 1, length($end)) = $end OR substr(key, 1, length($done)) = $done";
+                forget.Parameters.AddWithValue("$end", AuditDatabase.FollowFpEndKey);
+                forget.Parameters.AddWithValue("$done", AuditDatabase.FollowFpDoneKey);
+                forget.ExecuteNonQuery();
+            }
+            SetMeta(AuditDatabase.FollowFpVersionKey, StackFingerprint.SignatureOf(0, storedKeys));
             using var max = conn.CreateCommand();
             max.CommandText = "SELECT IFNULL(MAX(entry_id), 0), IFNULL(MIN(entry_id), 1) - 1 FROM stacks";
             using var reader = max.ExecuteReader();
@@ -1963,7 +1976,7 @@ WHERE e.ts BETWEEN $from AND $to AND e.id NOT BETWEEN $lo AND $hi";
             SetMeta(endKey, end.ToString());
         }
         long.TryParse(GetMeta(doneKey), out long done);
-        var keys = StackFingerprint.VersionKeys.Select(System.Text.Encoding.UTF8.GetBytes).ToList();
+        var keys = StackFingerprint.VersionKeys.Union(storedKeys).Union(StackFingerprint.RuntimeKeys).Select(System.Text.Encoding.UTF8.GetBytes).ToList();
         while (done < end)
         {
             // Windows of stored rows, not of ids: imported entries spread far below the live ones
@@ -2021,7 +2034,7 @@ WHERE e.ts BETWEEN $from AND $to AND e.id NOT BETWEEN $lo AND $hi";
             BackfillRows += rows.Count;
             if (sw.Elapsed >= budget) return true;
         }
-        SetMeta(AuditDatabase.FollowFpVersionKey, StackFingerprint.Version.ToString());
+        SetMeta(AuditDatabase.FollowFpVersionKey, signature);
         return false;
     }
 

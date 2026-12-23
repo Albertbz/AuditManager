@@ -252,10 +252,163 @@ static class FollowTests
         Explosions(check, tempDb);
         WrittenWordLife(check, tempDb);
         StolenLife(check, tempDb);
+        ChangedByMods(check, tempDb);
+        ExtraIgnoredKeys(check, tempDb);
         DressedLife(check, tempDb);
         CorpseLife(check, tempDb);
         PlayerLife(check, tempDb);
         Origins(check, tempDb);
+    }
+
+    /// <summary>Things that get another fingerprint on their way, or are made by mods' machines.</summary>
+    static void ChangedByMods(Action<bool, string> check, Func<string> tempDb)
+    {
+        const string Chest = "game:chest-east", Chiseled = "game:chiseledblock", Ore = "game:ore-rich-copper-granite", Slab = "stonequarry:stoneslab-large-north",
+            Rock = "game:rock-granite", Dough = "game:dough-rye", Flour = "game:flour-rye", Plank = "game:plank-oak",
+            Pit = "game:firepit-lit", Crucible = "game:crucible-red-smelted", Nugget = "game:nugget-nativecopper";
+        var db = new AuditDatabase(tempDb());
+        db.Initialize();
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 7_200_000;
+        int n = 0;
+        AuditStackData S(AuditStackRole role, string code, EnumItemClass cls, Action<ITreeAttribute>? with = null)
+        {
+            var stack = new ItemStack { Class = cls, Id = 7, StackSize = 1 };
+            with?.Invoke(stack.Attributes);
+            return new() { Role = role, Class = cls, Code = code, Quantity = 1, Bytes = stack.ToBytes() };
+        }
+        AuditRecord R(string action, string uid, int x, string? target, params AuditStackData[] stacks)
+        {
+            var r = AuditRecord.Create(action).By(uid, uid).At(x, 100, x).WithTarget(target).Qty(1);
+            r.TimestampMs = t + n++ * 60_000;
+            foreach (var s in stacks) r.Stack(s);
+            return r;
+        }
+        const EnumItemClass B = EnumItemClass.Block, I = EnumItemClass.Item;
+        Action<ITreeAttribute> Shape(int shape, bool held = false) => a =>
+        {
+            a.SetInt("cuboids", shape);
+            if (held) a.SetInt("chiselPickupFacing", 2);
+            if (held) a.SetInt("quality", 3);
+        };
+        using (var w = db.OpenWriter())
+        {
+            w.Write(new[]
+            {
+                // A chiseled block placed, chiseled further, broken, picked up: the item has keys the block doesn't
+                /* 1 */ R(AuditActions.InventoryTake, "ann", 0, Chest, S(AuditStackRole.Taken, Chiseled, B, Shape(1, true))),
+                /* 2 */ R(AuditActions.BlockPlace, "ann", 5, Chiseled, S(AuditStackRole.Placed, Chiseled, B, Shape(1))),
+                /* 3 */ R(AuditActions.BlockBreak, "ben", 5, Chiseled, S(AuditStackRole.Broken, Chiseled, B, Shape(2))),
+                /* 4 */ R(AuditActions.ItemPickup, "ben", 5, Chiseled, S(AuditStackRole.PickedUp, Chiseled, B, Shape(2, true))),
+                /* 5 */ R(AuditActions.InventoryPut, "ben", 9, Chest, S(AuditStackRole.Put, Chiseled, B, Shape(2, true))),
+                // Another kind of block at the same spot is not it
+                /* 6 */ R(AuditActions.BlockPlace, "ann", 20, Slab, S(AuditStackRole.Placed, Slab, B)),
+                /* 7 */ R(AuditActions.BlockBreak, "ben", 20, Rock, S(AuditStackRole.Broken, Rock, B)),
+                // Ore: a block that drops as the item of the same code
+                /* 8 */ R(AuditActions.BlockBreak, "cal", 40, Ore, S(AuditStackRole.Broken, Ore, B)),
+                /* 9 */ R(AuditActions.ItemPickup, "cal", 40, Ore, S(AuditStackRole.PickedUp, Ore, I)),
+                /* 10 */ R(AuditActions.InventoryPut, "cal", 41, Chest, S(AuditStackRole.Put, Ore, I)),
+                // Rock taken off a StoneQuarry slab was the slab
+                /* 11 */ R(AuditActions.BlockPlace, "dee", 60, Slab, S(AuditStackRole.Placed, Slab, B)),
+                /* 12 */ R(AuditActions.InventoryTake, "dee", 60, Slab, S(AuditStackRole.Taken, Rock, B)).WithData("inventory", "SQ_StoneSlab-60/100/60"),
+                /* 13 */ R(AuditActions.InventoryPut, "dee", 61, Chest, S(AuditStackRole.Put, Rock, B)),
+                // Dough mixed out of flour
+                /* 14 */ R(AuditActions.InventoryPut, "eve", 80, "aculinaryartillery:mixingbowl", S(AuditStackRole.Put, Flour, I)).WithData("inventory", "mixingbowl-80/100/80"),
+                /* 15 */ R(AuditActions.InventoryTake, "eve", 80, "aculinaryartillery:mixingbowl", S(AuditStackRole.Taken, Dough, I)).WithData("inventory", "mixingbowl-80/100/80"),
+                // Crafted by shift-click straight into an open chest, taken out later; and into a crate on a boat
+                /* 16 */ R(AuditActions.Craft, "fay", 90, Plank, S(AuditStackRole.MadeInto, Plank, I)).WithData("inventory", "chest-90/100/90"),
+                /* 17 */ R(AuditActions.InventoryTake, "gus", 90, Chest, S(AuditStackRole.Taken, Plank, I)).WithData("inventory", "chest-90/100/90"),
+                /* 18 */ R(AuditActions.Craft, "hal", 95, Plank, S(AuditStackRole.MadeInto, Plank, I)).WithData("entityid", 77),
+                /* 19 */ R(AuditActions.InventoryTake, "ida", 99, "game:boat-sailed-oak", S(AuditStackRole.Taken, Plank, I)).WithData("entityid", 77),
+                // A smelted crucible put back into the firepit and taken again, then another firing
+                /* 20 */ R(AuditActions.InventoryPut, "jon", 110, Pit, S(AuditStackRole.Put, Crucible, B)).WithData("inventory", "smelting-110/100/110"),
+                /* 21 */ R(AuditActions.InventoryPut, "jon", 110, Pit, S(AuditStackRole.Put, Nugget, I)).WithData("inventory", "smelting-110/100/110"),
+                /* 22 */ R(AuditActions.InventoryTake, "jon", 110, Pit, S(AuditStackRole.Taken, Crucible, B, a => a.SetInt("units", 100))).WithData("inventory", "smelting-110/100/110"),
+                /* 23 */ R(AuditActions.InventoryTake, "jon", 110, Pit, S(AuditStackRole.Taken, Crucible, B, a => a.SetInt("units", 200))).WithData("inventory", "smelting-110/100/110"),
+            });
+        }
+        string Follow(long entry) => string.Join(",", db.QueryTrail(new AuditQueryRequest { FollowMode = FollowModes.Trail, FollowEntryId = entry },
+            new AuditTrail.Options(), CancellationToken.None).Entries.Where(e => !e.TrailBranch).Select(e => e.Id).Reverse());
+        void Is(string expected, string what, params long[] from)
+        {
+            foreach (long entry in from) check(Follow(entry) == expected, $"{what}, from row {entry} (got {Follow(entry)})");
+        }
+        Is("1,2,3,4,5", "a chiseled block is followed through being placed, chiseled further, broken and picked up", 1, 2, 3, 4, 5);
+        Is("6", "a block isn't taken for one of another code at its spot", 6);
+        Is("8,9,10", "ore is followed from the block to the item it drops as", 8, 9, 10);
+        Is("11,12,13", "rock goes back to the slab it was cut from", 13, 12);
+        Is("14,15", "a mod's mixing bowl makes dough out of flour", 14, 15);
+        Is("16,17", "an item crafted straight into a chest is followed to who takes it out", 16, 17);
+        Is("18,19", "and one crafted into a crate on a boat", 18, 19);
+        Is("21,23", "a crucible that was put in is not what was smelted, the next one is", 21);
+        AuditTrail.SetExtraMachines(new[] { " juicer " });
+        check(AuditTrail.InProcessing("{\"inventory\":\"juicer-1/2/3\"}") && !AuditTrail.InProcessing("{\"inventory\":\"chest-1/2/3\"}"), "machines can be added in the config");
+        AuditTrail.SetExtraMachines(null);
+    }
+
+    /// <summary>Attributes added to and taken off the config: the stored fingerprints change with them, also when a change is broken off halfway.</summary>
+    static void ExtraIgnoredKeys(Action<bool, string> check, Func<string> tempDb)
+    {
+        var db = new AuditDatabase(tempDb());
+        db.Initialize();
+        byte[] With(string? key)
+        {
+            var stack = new ItemStack { Class = EnumItemClass.Item, Id = 7, StackSize = 1 };
+            if (key != null) stack.Attributes.SetInt(key, 5);
+            return stack.ToBytes();
+        }
+        void Refresh(int? slices = null)
+        {
+            using var w = db.OpenWriter();
+            while (slices == null || slices-- > 0) if (!w.BackfillFollow(TimeSpan.Zero, chunk: 2)) break;
+        }
+        long[] Stored()
+        {
+            using var conn = new SqliteConnection("Data Source=" + db.FilePath);
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT fp FROM stacks ORDER BY entry_id";
+            using var reader = cmd.ExecuteReader();
+            var all = new List<long>();
+            while (reader.Read()) all.Add(reader.GetInt64(0));
+            return all.ToArray();
+        }
+        var vanilla = Vintagestory.API.Config.GlobalConstants.IgnoredStackAttributes;
+        long plain = Fp(With(null))!.Value, modded = Fp(With("mymod:touched"))!.Value;
+        check(plain != modded, "an attribute no one listed makes another item");
+        using (var w = db.OpenWriter())
+        {
+            w.Write(Enumerable.Range(0, 12).Select(i => Row(AuditActions.InventoryPut, "a", "a", 1_700_000_000_000 + i, i, i, AuditStackRole.Put, With("mymod:touched"))).ToArray());
+        }
+        Refresh();
+        try
+        {
+            check(Stored().All(fp => fp == modded), "nothing changes without it in the config");
+            StackFingerprint.SetExtraIgnoredKeys(new[] { "mymod:touched", "", "quality" });
+            check(StackFingerprint.ExtraIgnoredKeys.Count == 1 && Fp(With("mymod:touched")) == plain, "one listed in the config is left out");
+            Refresh(2);
+            check(Stored().Distinct().Count() == 2, "the stored ones are updated in slices");
+            StackFingerprint.SetExtraIgnoredKeys(null);
+            Refresh();
+            check(Stored().All(fp => fp == modded), "taken off the list again halfway: all back as they were");
+            StackFingerprint.SetExtraIgnoredKeys(new[] { "mymod:touched" });
+            Refresh();
+            check(Stored().All(fp => fp == plain), "listed once more: all updated");
+            StackFingerprint.SetExtraIgnoredKeys(null);
+            Refresh();
+            check(Stored().All(fp => fp == modded), "and taken off: all back");
+            Vintagestory.API.Config.GlobalConstants.IgnoredStackAttributes = vanilla.Append("mymod:touched").ToArray();
+            Refresh();
+            check(Stored().All(fp => fp == plain), "the same for one another mod has the game ignore");
+            Vintagestory.API.Config.GlobalConstants.IgnoredStackAttributes = vanilla;
+            Refresh();
+            check(Stored().All(fp => fp == modded), "and when that mod is gone");
+        }
+        finally
+        {
+            Vintagestory.API.Config.GlobalConstants.IgnoredStackAttributes = vanilla;
+            StackFingerprint.SetExtraIgnoredKeys(null);
+            SqliteConnection.ClearAllPools();
+        }
     }
 
     /// <summary>Where items come from and go to outside inventory clicks: deletions, clears, creative copies, things made.</summary>
