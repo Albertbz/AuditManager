@@ -252,6 +252,7 @@ static class FollowTests
         Explosions(check, tempDb);
         WrittenWordLife(check, tempDb);
         StolenLife(check, tempDb);
+        SoldLife(check, tempDb);
         ChangedByMods(check, tempDb);
         ExtraIgnoredKeys(check, tempDb);
         DressedLife(check, tempDb);
@@ -957,6 +958,61 @@ static class FollowTests
         }
         var own = Follow(9);
         check(own.SequenceEqual(new long[] { 9 }), "what a player's blast destroyed in a chest wasn't in their hands (got " + string.Join(",", own) + ")");
+    }
+
+    /// <summary>
+    /// Through the stalls of the Vinconomy mod: goods from a stall to a buyer without room, the payment into the shop's
+    /// register and out of it again, over a teller, and into another stall. Goods an admin shop made come from nowhere, and
+    /// what it is paid is gone.
+    /// </summary>
+    static void SoldLife(Action<bool, string> check, Func<string> tempDb)
+    {
+        var db = new AuditDatabase(tempDb());
+        db.Initialize();
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000;
+        const long Min = 60_000;
+        byte[] goods = Bytes(name: "Goods"), money = Bytes(name: "Money"), minted = Bytes(name: "Minted");
+        AuditStackData Stack(AuditStackRole role, byte[] stack) => new() { Role = role, Class = EnumItemClass.Item, Code = Pick, Quantity = 1, Bytes = stack };
+        AuditRecord Buy(string uid, string name, long ts, int x, byte[] got, byte[] paid, AuditStackRole gotAs = AuditStackRole.Bought, AuditStackRole paidAs = AuditStackRole.Sold)
+            => Row(AuditActions.Trade, uid, name, ts, x, x, gotAs, got).Stack(Stack(paidAs, paid)).WithTarget("vinconomy:shoptoolrack-north").WithData("owner", "Olga");
+        const string Register = "50,100,50,0";
+        using (var w = db.OpenWriter())
+        {
+            w.Write(new[]
+            {
+                /* 1 */ Row(AuditActions.InventoryPut, "o", "Olga", t, 20, 20, AuditStackRole.Put, goods).WithTarget("vinconomy:shoptoolrack-north"),
+                /* 2 */ Row(AuditActions.ItemPickup, "a", "Alice", t + 1000, 10, 10, AuditStackRole.PickedUp, money),
+                // Alice has no room for what they buy; Olga's register is somewhere else
+                /* 3 */ Buy("a", "Alice", t + Min, 20, goods, money, gotAs: AuditStackRole.Contents).WithData(AuditActions.PaidTo, Register),
+                /* 4 */ Row(AuditActions.ItemPickup, "b", "Bob", t + Min + 5000, 21, 20, AuditStackRole.PickedUp, goods),
+                // The same money put into and taken out of the stall itself: not what went into the register
+                /* 5 */ Row(AuditActions.InventoryTake, "x", "Xavier", t + 2 * Min, 20, 20, AuditStackRole.Taken, money).WithTarget("vinconomy:shoptoolrack-north"),
+                // A teller pays the money out of the register, for Bob's goods
+                /* 6 */ Buy("b", "Bob", t + 3 * Min, 30, money, goods).WithData(AuditActions.StockFrom, Register).WithData(AuditActions.PaidTo, Register),
+                /* 7 */ Row(AuditActions.InventoryTake, "o", "Olga", t + 4 * Min, 50, 50, AuditStackRole.Taken, goods).WithTarget("vinconomy:shopregister-north"),
+                // A stall that keeps its payment itself
+                /* 8 */ Buy("b", "Bob", t + 5 * Min, 60, Bytes(name: "Other"), money),
+                /* 9 */ Row(AuditActions.InventoryTake, "o", "Olga", t + 6 * Min, 60, 60, AuditStackRole.Taken, money).WithTarget("vinconomy:purchasestall-north"),
+                // An admin shop, with the same item put into its stall before
+                /* 10 */ Row(AuditActions.InventoryPut, "o", "Olga", t + 7 * Min, 70, 70, AuditStackRole.Put, minted).WithTarget("vinconomy:shoptoolrack-north"),
+                /* 11 */ Buy("o", "Olga", t + 8 * Min, 70, minted, money, paidAs: AuditStackRole.Consumed).WithData(AuditActions.AdminShop, "true"),
+                /* 12 */ Row(AuditActions.InventoryPut, "o", "Olga", t + 9 * Min, 80, 80, AuditStackRole.Put, minted).WithTarget("game:chest-east"),
+            });
+        }
+        void Life(string what, long[] all, params (long Entry, int Stack)[] starts)
+        {
+            foreach (var (entry, stack) in starts)
+            {
+                var life = db.QueryTrail(new AuditQueryRequest { FollowMode = FollowModes.Trail, FollowEntryId = entry, FollowStackIndex = stack },
+                    new AuditTrail.Options(), CancellationToken.None).Entries.Where(e => !e.TrailBranch).Select(e => e.Id).Reverse().ToList();
+                check(life.SequenceEqual(all), $"{what}, from row {entry} (got {string.Join(",", life)})");
+            }
+        }
+        Life("following goods sold at a stall, fallen, and paid with at a teller", new long[] { 1, 3, 4, 6, 7 }, (1, 0), (3, 0), (4, 0), (6, 1), (7, 0));
+        Life("following a payment through a register, a teller, another stall and an admin shop", new long[] { 2, 3, 6, 8, 9, 11 }, (2, 0), (3, 1), (6, 0), (8, 1), (11, 1));
+        Life("what wasn't paid into the stall isn't the payment", new long[] { 5 }, (5, 0));
+        Life("goods of an admin shop were made there", new long[] { 11, 12 }, (11, 0), (12, 0));
+        Life("what lies in an admin shop's stall isn't what it sells", new long[] { 10 }, (10, 0));
     }
 
     /// <summary>

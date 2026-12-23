@@ -482,6 +482,8 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
             or AuditStackRole.MadeOnGround or AuditStackRole.MadeInto => 1,
         // Off the block it came from (a bush, loose stones), or into the player's inventory when there is none
         AuditStackRole.PickedUp => hasContainer ? -1 : 1,
+        // Bought at a stall, but it fell on the ground
+        AuditStackRole.Contents when view.Entry.Action == AuditActions.Trade => 1,
         // A broken container's contents came out with it
         AuditStackRole.Contents when AuditActions.SpillsFromBlock(view.Entry.Action) || view.Entry.Action is AuditActions.WrittenWordDrop or AuditActions.ThieveryPickpocket or AuditActions.PlayerEquip || AuditActions.SpillsFromCorpse(view.Entry.Action) => -1,
         // A carried block's contents (or those of a chest put on a boat) stay in it: they are shown as in it, not as moved

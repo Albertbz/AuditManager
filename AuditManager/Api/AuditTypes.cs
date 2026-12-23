@@ -148,8 +148,21 @@ public static class AuditActions
         string first = dash >= 0 ? path.Substring(0, dash) : path;
         return first.Length > "pile".Length && first.EndsWith("pile", System.StringComparison.Ordinal);
     }
-    /// <summary>A trade with a trader (bought and sold stacks, gears paid or received) or an exchange in an NPC dialogue.</summary>
+    /// <summary>
+    /// A trade with a trader (bought and sold stacks, gears paid or received) or an exchange in an NPC dialogue. Also a
+    /// purchase at a player's stall (Vinconomy, see CaptureVinconomy), at the stall and without an "entityid"
+    /// (<see cref="IsStallTrade"/>): the goods come out of the stall (Bought; Contents when they fell on the ground),
+    /// the payment goes into it (Sold) or is gone (Consumed).
+    /// </summary>
     public const string Trade = "inv.trade";
+    /// <summary>
+    /// Data of a purchase at a stall: the block ("x,y,z,dim") the payment went into and the one the goods came out of, when
+    /// that is not the stall but its shop's register; and "true" when an admin shop made the goods out of nothing.
+    /// </summary>
+    public const string PaidTo = "paid to", StockFrom = "stock from", AdminShop = "admin shop";
+
+    /// <summary>A purchase at a stall: a trade that isn't with an entity.</summary>
+    public static bool IsStallTrade(string? action, long entityId, bool hasPosition) => action == Trade && entityId == 0 && hasPosition;
     /// <summary>Placing, buying or collecting an auction at the auction house.</summary>
     public const string Auction = "inv.auction";
     public const string ItemDrop = "item.drop";

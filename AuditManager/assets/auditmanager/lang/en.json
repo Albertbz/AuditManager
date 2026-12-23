@@ -324,5 +324,6 @@
     "holder-destroyed": "destroyed (creative mode)",
     "holder-creativecopy": "copy (creative mode)",
     "holder-trader": "a trader",
+    "holder-register": "the shop's register at {0}",
     "holder-origin": "created"
 }

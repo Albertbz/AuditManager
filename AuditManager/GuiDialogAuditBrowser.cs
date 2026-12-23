@@ -1186,6 +1186,31 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         _ => "?",
     };
 
+    private static bool IsStallTrade(AuditEntryView view) => AuditActions.IsStallTrade(view.Entry.Action, view.EntityId, view.Entry.HasPosition);
+
+    /// <summary>The register, with its position, that a purchase at a stall names under this key of its data. Null when it names none.</summary>
+    private string? RegisterName(AuditEntryView view, string? key)
+    {
+        if (key == null || string.IsNullOrEmpty(view.Entry.DataJson)) return null;
+        try
+        {
+            return JsonConvert.DeserializeObject<Dictionary<string, string>>(view.Entry.DataJson)?.GetValueOrDefault(key) is { } pos
+                ? Lang.Get("auditmanager:holder-register", PosOf(pos) ?? pos) : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>Who or what the row took the stack from, by name.</summary>
+    private string HolderBefore(AuditStackRole role, AuditEntryView view) => IsStallTrade(view)
+        ? RegisterName(view, role is AuditStackRole.Bought or AuditStackRole.Contents ? AuditActions.StockFrom : null)
+            ?? HolderName(AuditTrail.StallKindBefore(role, view.Entry.DataJson), view)
+        : HolderName(AuditTrail.KindBefore(role, view.Entry.Action), view);
+
+    /// <summary>Who or what the row left the stack with, by name.</summary>
+    private string HolderAfter(AuditStackRole role, AuditEntryView view) => IsStallTrade(view)
+        ? RegisterName(view, role == AuditStackRole.Sold ? AuditActions.PaidTo : null) ?? HolderName(AuditTrail.StallKindAfter(role), view)
+        : HolderName(AuditTrail.KindAfter(role, view.Entry.Action), view);
+
     /// <summary>The followed stack of a trail row, or null.</summary>
     private static StackView? TrailStackOf(AuditEntryView view) => view.Stacks.FirstOrDefault(s => s.Dto.Index == view.Entry.TrailStack);
 
@@ -1202,7 +1227,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             : view.Entry.Action is AuditActions.Explosion or AuditActions.ThieveryBlast || role == AuditStackRole.Broken && view.Entry.Action == AuditActions.ExplosionBlock ? Lang.Get("auditmanager:holder-blownup")
             : view.Entry.Action == AuditActions.EntityPlace ? Lang.Get("auditmanager:holder-entity")
             : AuditTrail.ToOtherPlayer(role, view.Entry.Action) ? view.Entry.Target ?? "?"
-            : HolderName(AuditTrail.KindAfter(role, view.Entry.Action), view);
+            : HolderAfter(role, view);
         string before = (role == AuditStackRole.Placed || view.Entry.Action == AuditActions.EntityPlace) && view.InCreative && view.Entry.Action != AuditActions.Craft
             ? Lang.Get("auditmanager:holder-creativecopy")
             // Pickpocketed, or taken off for another piece: from the player the row is about, not its own
@@ -1210,7 +1235,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             : view.Entry.Action == AuditActions.ThieveryBlast && view.Container != null ? view.Container.DisplayName
             // An entity picked up whole, as it was placed
             : role == AuditStackRole.PickedUp && view.EntityId != 0 ? Lang.Get("auditmanager:holder-entity")
-            : HolderName(AuditTrail.KindBefore(role, view.Entry.Action), view);
+            : HolderBefore(role, view);
         string text = before + " \u2192 " + after;
         if (view.Entry.TrailMade) text += " " + Lang.Get("auditmanager:follow-made");
         if (view.Branch) return Lang.Get("auditmanager:follow-branch", text);
@@ -1245,8 +1270,9 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         string where;
         if (followMode == FollowModes.Trail && TrailStackOf(newest) is { } stack)
         {
-            var kind = AuditTrail.KindAfter((AuditStackRole)stack.Dto.Role, newest.Entry.Action);
-            string holder = HolderName(kind, newest);
+            var role = (AuditStackRole)stack.Dto.Role;
+            var kind = IsStallTrade(newest) ? AuditTrail.StallKindAfter(role) : AuditTrail.KindAfter(role, newest.Entry.Action);
+            string holder = HolderAfter(role, newest);
             where = kind switch
             {
                 AuditTrail.Kind.Player => Lang.Get("auditmanager:seen-player", holder),
@@ -2383,7 +2409,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
     private static readonly HashSet<string> CodeData = new() { "became", "replaced", "placed", "container", "block", "onto" };
 
     /// <summary>Data values that are block positions ("x,y,z,dim"), shown in the coordinates the browser uses.</summary>
-    private static readonly HashSet<string> PosData = new() { "from", "to", "old from", "old to" };
+    private static readonly HashSet<string> PosData = new() { "from", "to", "old from", "old to", AuditActions.PaidTo, AuditActions.StockFrom };
 
     private string? PosOf(string value)
     {

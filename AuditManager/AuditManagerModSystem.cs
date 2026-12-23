@@ -267,6 +267,8 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
             RegisterModAction(CaptureThievery.ModId, AuditActions.ThieveryPickpocketFail, AuditCategory.Player, "auditmanager:action-thievery.pickpocketfail");
             captures.Add(new CaptureThievery(api, this, config, captureBlocks, harmony));
         }
+        // Its purchases are trades like any other
+        if (CaptureVinconomy.Present(api)) captures.Add(new CaptureVinconomy(api, this, config, captureBlocks, harmony));
 
         api.Event.RegisterEventBusListener(OnEventBusRecord, 0.5, EventBusRecord);
         api.Event.SaveGameLoaded += OnSaveGameLoaded;
@@ -679,8 +681,8 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
                 or AuditActions.AdminKick or AuditActions.AdminBan or AuditActions.AdminUnban or AuditActions.AdminGameMode
                 or AuditActions.AdminPrivilege or AuditActions.AdminConfig
                 => Off((config.CaptureVanillaAudit, nameof(AuditConfig.CaptureVanillaAudit))),
-            // Trades are captured in full, or else read from vanilla's line
-            AuditActions.Trade => config.CaptureInventory || config.CaptureVanillaAudit ? null : nameof(AuditConfig.CaptureInventory),
+            // Trades are captured in full, or else read from vanilla's line; purchases at stalls have their own setting
+            AuditActions.Trade => config.CaptureInventory || config.CaptureVanillaAudit || config.CaptureVinconomy && CaptureVinconomy.Present(sapi!) ? null : nameof(AuditConfig.CaptureInventory),
             AuditActions.VanillaAudit => config.CaptureVanillaAudit || config.CaptureVanillaBuildLog ? null : nameof(AuditConfig.CaptureVanillaAudit),
             _ => null,
         };

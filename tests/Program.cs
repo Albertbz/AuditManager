@@ -2249,6 +2249,22 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         }, "uid-bob", null);
         Check(merged.Single().Action == AuditActions.Trade && merged[0].Data?["gears"] == "-6", "a trade is one row with the gears paid");
 
+        // A purchase by right-click at a Vinconomy stall: the click and what it moved in the stall are the same action
+        AuditRecord Bought() => At(AuditActions.Trade, "uid-bob", 10, 20, 30, "vinconomy:shoptoolrack-north")
+            .Stack(Data("vinconomy:shoptoolrack-north", 1, AuditStackRole.Container)).Stack(Data("game:flint", 2, AuditStackRole.Bought)).Stack(Data("game:gear-rusty", 5, AuditStackRole.Sold)).WithData(AuditActions.PaidTo, "1,2,3,0");
+        var others = At(AuditActions.InventoryTake, "uid-ann", 10, 20, 30, "vinconomy:shoptoolrack-north").Stack(Data("game:flint", 1, AuditStackRole.Taken));
+        merged = InteractionFrame.Merge(new List<AuditRecord>
+        {
+            Bought(), others,
+            At(AuditActions.BlockUse, "uid-bob", 10, 21, 30, "vinconomy:shoptoolrack-north"),
+            At(AuditActions.InventoryTake, "uid-bob", 10, 20, 30, "vinconomy:shoptoolrack-north").Stack(Data("game:flint", 2, AuditStackRole.Taken)),
+            At(AuditActions.InventoryPut, "uid-bob", 10, 20, 30, "vinconomy:shoptoolrack-north").Stack(Data("game:gear-rusty", 5, AuditStackRole.Put)),
+        }, "uid-bob", null);
+        Check(merged.Count == 2 && merged[0].Action == AuditActions.Trade && merged[0].Stacks.Count == 3 && merged[0].Data?.Count == 1 && merged[1] == others,
+            "a purchase by right-click at a stall is one row, and leaves other players' rows");
+        merged = InteractionFrame.Merge(new List<AuditRecord> { At(AuditActions.BlockUse, "uid-bob", 10, 20, 30, "vinconomy:shoptoolrack-north") }, "uid-bob", null);
+        Check(merged.Single().Action == AuditActions.BlockUse, "a refused purchase is only a used stall");
+
         // Without block use capture (no "Used block", no block row): the pickup row stays, vanilla's line goes
         log.Records.Clear();
         InteractionFrame.Begin(log, null, "uid-bob", pile);
