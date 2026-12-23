@@ -131,6 +131,7 @@
     "action-inv.creative": "Creative item",
     "action-inv.clear": "Inventory cleared",
     "action-player.outfit": "Starting outfit",
+    "action-player.equip": "Equipped on player",
     "action-inv.trade": "Traded",
     "action-inv.auction": "Auction",
     "action-item.drop": "Dropped items",

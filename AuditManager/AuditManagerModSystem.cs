@@ -126,6 +126,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         RegisterAction(AuditActions.InventoryCreative, AuditCategory.Admin, "auditmanager:action-inv.creative");
         RegisterAction(AuditActions.InventoryClear, AuditCategory.Admin, "auditmanager:action-inv.clear");
         RegisterAction(AuditActions.PlayerOutfit, AuditCategory.Player, "auditmanager:action-player.outfit");
+        RegisterAction(AuditActions.PlayerEquip, AuditCategory.Player, "auditmanager:action-player.equip");
         RegisterAction(AuditActions.ItemDrop, AuditCategory.Item, "auditmanager:action-item.drop");
         RegisterAction(AuditActions.ItemPickup, AuditCategory.Item, "auditmanager:action-item.pickup");
         RegisterAction(AuditActions.GroundPut, AuditCategory.Item, "auditmanager:action-ground.put");
@@ -199,6 +200,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         captures.Add(new CaptureDirectEdits(api, this, config, captureBlocks, harmony));
         captures.Add(new CaptureFalling(api, this, config, captureBlocks, harmony));
         captures.Add(new CaptureInventory(api, this, config, harmony));
+        captures.Add(new CaptureEquip(api, this, config, harmony));
         captures.Add(new CaptureCrafting(api, this, config, harmony));
         captures.Add(new CaptureWorkplaces(api, this, config, harmony));
         captures.Add(new CaptureInventoryOrigins(api, this, config, harmony));
@@ -346,6 +348,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         InteractionFrame.FlushPending(player.PlayerUID);
         foreach (var c in captures.OfType<CaptureBlocks>()) c.Forget(player.PlayerUID);
         foreach (var c in captures.OfType<CaptureInventory>()) c.Forget(player.PlayerUID);
+        foreach (var c in captures.OfType<CaptureEquip>()) c.Forget(player.PlayerUID);
     }
 
     /// <summary>Mods without a compile-time reference record through the event bus. See <see cref="IAuditLog"/>.</summary>
@@ -651,7 +654,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
             AuditActions.InventoryShuffle => Off((config.CaptureInventory, nameof(AuditConfig.CaptureInventory)),
                 (config.CapturePlayerInventoryShuffles, nameof(AuditConfig.CapturePlayerInventoryShuffles))),
             AuditActions.InventoryCreative => Off((config.CaptureCreative, nameof(AuditConfig.CaptureCreative))),
-            AuditActions.InventoryClear or AuditActions.PlayerOutfit => Off((config.CaptureInventory, nameof(AuditConfig.CaptureInventory))),
+            AuditActions.InventoryClear or AuditActions.PlayerOutfit or AuditActions.PlayerEquip => Off((config.CaptureInventory, nameof(AuditConfig.CaptureInventory))),
             AuditActions.Craft => Off((config.CaptureCrafting, nameof(AuditConfig.CaptureCrafting))),
             AuditActions.ItemDrop => Off((config.CaptureDrops, nameof(AuditConfig.CaptureDrops))),
             AuditActions.ItemPickup => Off((config.CapturePickups, nameof(AuditConfig.CapturePickups))),

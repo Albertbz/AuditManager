@@ -1201,11 +1201,12 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             : role == AuditStackRole.Broken && view.Entry.Action == AuditActions.FireBurn ? Lang.Get("auditmanager:holder-burned")
             : view.Entry.Action is AuditActions.Explosion or AuditActions.ThieveryBlast || role == AuditStackRole.Broken && view.Entry.Action == AuditActions.ExplosionBlock ? Lang.Get("auditmanager:holder-blownup")
             : view.Entry.Action == AuditActions.EntityPlace ? Lang.Get("auditmanager:holder-entity")
+            : AuditTrail.ToOtherPlayer(role, view.Entry.Action) ? view.Entry.Target ?? "?"
             : HolderName(AuditTrail.KindAfter(role, view.Entry.Action), view);
         string before = (role == AuditStackRole.Placed || view.Entry.Action == AuditActions.EntityPlace) && view.InCreative && view.Entry.Action != AuditActions.Craft
             ? Lang.Get("auditmanager:holder-creativecopy")
-            // Pickpocketed: from the player the row is about, not its own
-            : view.Entry.Action == AuditActions.ThieveryPickpocket ? view.Entry.Target ?? "?"
+            // Pickpocketed, or taken off for another piece: from the player the row is about, not its own
+            : AuditTrail.FromOtherPlayer(role, view.Entry.Action) ? view.Entry.Target ?? "?"
             : view.Entry.Action == AuditActions.ThieveryBlast && view.Container != null ? view.Container.DisplayName
             // An entity picked up whole, as it was placed
             : role == AuditStackRole.PickedUp && view.EntityId != 0 ? Lang.Get("auditmanager:holder-entity")

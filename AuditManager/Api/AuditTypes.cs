@@ -117,6 +117,11 @@ public static class AuditActions
     public const string InventoryClear = "inv.clear";
     /// <summary>The clothes and items a character class starts with, given on character selection (and what they replaced).</summary>
     public const string PlayerOutfit = "player.outfit";
+    /// <summary>
+    /// A player putting armor or clothes on another (the target, the row's "entityid"): the piece put on (Put), and what
+    /// came off for it: into the first player's hand (Taken), on the ground (Contents) or kept by the wearer (Other).
+    /// </summary>
+    public const string PlayerEquip = "player.equip";
     /// <summary>Items made in the crafting grid: the ingredients used up (Consumed) and the items made (Created).</summary>
     public const string Craft = "inv.craft";
     /// <summary>Items put on the ground as ground storage (shift + right-click), as vanilla calls it.</summary>
