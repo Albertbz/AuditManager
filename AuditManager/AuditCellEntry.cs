@@ -472,7 +472,8 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
     private int SignOf(StackView s, bool hasContainer) => (AuditStackRole)s.Dto.Role switch
     {
         // The material of a reinforcement goes onto the block, like a padlock does (it is stored as used up: it never comes back off)
-        AuditStackRole.Consumed when view.Entry.Action == AuditActions.BlockReinforce => 1,
+        // So does what a click used up on a block (fertilizer, daub), and the bowl a meal was taken in
+        AuditStackRole.Consumed when view.Entry.Action is AuditActions.BlockReinforce or AuditActions.BlockUse or AuditActions.ContainerOpen or AuditActions.InventoryTake => 1,
         AuditStackRole.Taken or AuditStackRole.Dropped or AuditStackRole.Sold or AuditStackRole.Broken or AuditStackRole.Consumed
             or AuditStackRole.Carried => -1,
         // What a dead player lost to their corpse

@@ -185,8 +185,9 @@ internal sealed class CaptureDirectEdits : IDisposable
             var pos = new BlockPos(p.X, p.Y, p.Z);
             bool start = p.EnumHandInteract == (int)EnumHandInteractNw.StartBlockUse;
             // Read the used block before the interaction runs, so "Used block" names it even when the use removes it
-            if (self.config.CaptureBlockUse) CaptureBlocks.UsedBlockBefore = (player.PlayerUID, pos, self.sapi.World.BlockAccessor.GetBlock(pos).Id);
-            if (self.config.CaptureBlocks) __state = Enter(player, "use", start ? pos : null, self.config.CaptureBlockUse);
+            var main = LargeBlocks.MainPos(self.sapi.World, pos);
+            if (self.config.CaptureBlockUse) CaptureBlocks.UsedBlockBefore = (player.PlayerUID, pos, main, self.sapi.World.BlockAccessor.GetBlock(main).Id);
+            if (self.config.CaptureBlocks) __state = Enter(player, "use", start ? main : null, self.config.CaptureBlockUse);
         }
         catch (Exception e) { self.Fail("block use", e); }
     }

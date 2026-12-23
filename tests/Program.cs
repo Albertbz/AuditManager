@@ -2093,6 +2093,47 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         row = merged.Single();
         Check(row.Action == AuditActions.InventoryPut && row.Quantity == 1 && row.Stacks.Single(s => s.Role == AuditStackRole.Put).Code == "game:ingot-copper",
             "an ingot put on an anvil is a put of the ingot, not of the work item");
+        // A mod's block that keeps items outside any inventory and logs nothing: the player's own side says what moved
+        static InteractionFrame.OwnStack Moved(string code, int qty)
+        {
+            var data = Data(code, qty);
+            data.Class = code.StartsWith("game:bowl") ? EnumItemClass.Block : EnumItemClass.Item;
+            return new() { Code = code, Data = data, Remaining = qty };
+        }
+        List<AuditRecord> Click(string target, InteractionFrame.OwnStack[] lost, InteractionFrame.OwnStack[] gained, string? became = null,
+            System.Func<InteractionFrame.OwnStack, AuditRecord, bool>? usedUp = null, params AuditRecord[] others)
+        {
+            var clicked = new InteractionFrame.MergeContext { UsedUp = usedUp };
+            clicked.Lost.AddRange(lost);
+            clicked.Gained.AddRange(gained);
+            var used = Use(target);
+            if (became != null) used.WithData("became", became);
+            return InteractionFrame.Merge(new List<AuditRecord> { used }.Concat(others).ToList(), "uid-bob", null, clicked);
+        }
+        row = Click("eternalstew:eternalstewstove", new[] { Moved("game:firewood", 3) }, Array.Empty<InteractionFrame.OwnStack>()).Single();
+        Check(row.Action == AuditActions.InventoryPut && row.Target == "eternalstew:eternalstewstove" && row.Quantity == 3 && row.HasPosition
+            && row.Stacks.Count(s => s.Role == AuditStackRole.Container) == 1 && row.Stacks.Single(s => s.Role == AuditStackRole.Put).Code == "game:firewood",
+            "an item a block swallows without a container or a line is a put into it");
+        row = Click("mod:rack", Array.Empty<InteractionFrame.OwnStack>(), new[] { Moved("game:stick", 2) }).Single();
+        Check(row.Action == AuditActions.InventoryTake && row.Quantity == 2 && row.Stacks.Single(s => s.Role == AuditStackRole.Taken).Code == "game:stick",
+            "an item a block gives without a container or a line is a take from it");
+        row = Click("mod:door", new[] { Moved("game:axe-felling-copper", 1) }, new[] { Moved("game:axe-felling-copper", 1) }).Single();
+        Check(row.Action == AuditActions.BlockUse, "an item that only changed in the hand leaves the used block row");
+        row = Click("game:mannequin", Array.Empty<InteractionFrame.OwnStack>(), Array.Empty<InteractionFrame.OwnStack>()).Single();
+        Check(row.Action == AuditActions.BlockUse, "a click that moved nothing stays a used block row");
+        merged = Click("game:mannequin", new[] { Moved("game:clothes-head-a", 1) }, new[] { Moved("game:clothes-head-b", 1) });
+        Check(merged.Select(r => r.Action).SequenceEqual(new[] { AuditActions.InventoryTake, AuditActions.InventoryPut }), "a swap is a take and a put");
+        row = Click("eternalstew:eternalstewpot", new[] { Moved("game:bowl-blue-fired", 1) }, new[] { Moved("game:bowl-blue-meal", 1) }).Single();
+        Check(row.Action == AuditActions.InventoryTake && row.Quantity == 1 && row.Stacks.Single(s => s.Role == AuditStackRole.Taken).Code == "game:bowl-blue-meal"
+            && row.Stacks.Single(s => s.Role == AuditStackRole.Consumed).Code == "game:bowl-blue-fired", "a meal taken in a bowl is one take row, the bowl used up for it");
+        row = Click("game:daub-raw", new[] { Moved("game:daubraw-yellow", 4) }, Array.Empty<InteractionFrame.OwnStack>(), "game:daub-wet", (_, _) => true).Single();
+        Check(row.Action == AuditActions.BlockUse && row.Data!["became"] == "game:daub-wet" && row.Stacks.Single(s => s.Role == AuditStackRole.Consumed) is { Code: "game:daubraw-yellow", Quantity: 4 },
+            "an item the block used up is on the used block row, so its trail ends there");
+        merged = Click("mod:station", new[] { Moved("game:plank-oak", 1) }, Array.Empty<InteractionFrame.OwnStack>(), null, null,
+            AuditRecord.Create(AuditActions.Craft).By("uid-bob", "Bob").WithTarget("game:chair"));
+        Check(merged.Any(r => r.Action == AuditActions.BlockUse) && !merged.Any(r => r.Action == AuditActions.InventoryPut),
+            "a click another capture explains gets no put row of its own");
+
         ctx = new InteractionFrame.MergeContext();
         foreach (string code in new[] { "game:ingot-copper", "game:stick" }) ctx.Lost.Add(new InteractionFrame.OwnStack { Code = code, Data = Data(code, 1), Remaining = 1 });
         merged = InteractionFrame.Merge(new List<AuditRecord>

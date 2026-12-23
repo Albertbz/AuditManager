@@ -823,14 +823,16 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
                 api.TriggerIngameError(this, "noblock", Lang.Get("auditmanager:error-noblock"));
                 return true;
             }
+            // Any part of a large block (the top of a cupboard) shows the block's history
+            var at = LargeBlocks.MainPos(api.World, sel.Position);
             if (dialog != null)
             {
-                dialog.InspectBlock(sel.Position);
+                dialog.InspectBlock(at);
                 if (!dialog.IsOpened()) clientChannel.SendPacket(new OpenBrowserRequest());
             }
             else
             {
-                pendingInspect = sel.Position.Copy();
+                pendingInspect = at.Copy();
                 clientChannel.SendPacket(new OpenBrowserRequest());
             }
             return true;

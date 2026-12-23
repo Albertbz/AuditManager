@@ -7,6 +7,7 @@ using Vintagestory.API.Common;
 using Vintagestory.API.Common.Entities;
 using Vintagestory.API.Config;
 using Vintagestory.API.MathTools;
+using Vintagestory.GameContent;
 
 namespace AuditManager;
 
@@ -103,6 +104,11 @@ internal static class InteractionFrame
         public string? EntitySlot;
         /// <summary>The interaction removed the entity: the player picked it up (boats, armor stands, straw dummies).</summary>
         public bool EntityGone;
+        /// <summary>
+        /// Whether an item that left the player's hands on the used block was used up by it (fertilizer on a crop, daub on
+        /// a wall), rather than kept in it. Null when the world isn't known: then nothing is.
+        /// </summary>
+        public System.Func<OwnStack, AuditRecord, bool>? UsedUp;
     }
 
     private sealed class PendingUse
@@ -189,6 +195,7 @@ internal static class InteractionFrame
         var ctx = new MergeContext();
         ctx.Gained.AddRange(frame.Gained);
         ctx.Lost.AddRange(frame.Lost);
+        if (frame.World is { } world) ctx.UsedUp = (own, use) => IsUsedUp(own, use, world);
         if (frame.Entity is { } entity)
         {
             ctx.EntityCode = entity.Code?.ToString();
@@ -445,6 +452,16 @@ internal static class InteractionFrame
             }
         }
 
+        // Nothing else says what the click moved: the block keeps its items outside any inventory the game knows (a stew
+        // stove, a smeltery), but they left or reached the player's own
+        if (ctx != null && use != null && transfers.Count == 0 && added.Count == 0 && !drop.Contains(use)
+            && mine.All(r => r == use || drop.Contains(r) || r.Action is AuditActions.VanillaAudit or AuditActions.ModAudit
+                || blocks.Contains(r) || pickups.Contains(r)))
+        {
+            added.AddRange(RowsFromOwn(use, blocks, ctx));
+            if (added.Count > 0) drop.Add(use);
+        }
+
         // "started a fire at": the fire's "Placed block" row is the same action
         foreach (var line in mine.Where(r => r.Action == AuditActions.VanillaAudit && r.Text != null && FireRegex.IsMatch(r.Text)))
         {
@@ -685,6 +702,112 @@ internal static class InteractionFrame
         if (use != null) drop.Add(use);
         if (block != null) drop.Add(block);
         return made.Select(m => m.Row.Qty(m.Qty)).ToList();
+    }
+
+    /// <summary>
+    /// The put and take rows of a click on a block that nothing but the player's own inventory shows: what left it went
+    /// into the block, what arrived came out of it. An item the block used up goes on the "Used block" row itself
+    /// (which is then kept, so this returns nothing).
+    /// </summary>
+    private static List<AuditRecord> RowsFromOwn(AuditRecord use, List<AuditRecord> blocks, MergeContext ctx)
+    {
+        var made = new List<AuditRecord>();
+        // (an item that only changed, like a worn tool or a bucket filled, shows up as both lost and gained)
+        var lost = ctx.Lost.Where(o => o.Remaining > 0 && !ctx.Gained.Any(g => g.Code == o.Code) && !WornOut(o)
+            && !blocks.Any(b => b.Action == AuditActions.BlockPlace && b.Stacks.Any(s => s.Code == o.Code))).ToList();
+        var gained = ctx.Gained.Where(o => o.Remaining > 0 && !ctx.Lost.Any(l => l.Code == o.Code)).ToList();
+
+        AuditStackData? Take(OwnStack own, AuditStackRole role)
+        {
+            int q = own.Remaining;
+            own.Remaining = 0;
+            return own.Stack != null ? AuditStackData.From(own.Stack, role, q) : own.Data != null ? Copy(own.Data, role, q) : null;
+        }
+        AuditRecord? Make(string action, List<OwnStack> moved, AuditStackRole role)
+        {
+            if (moved.Count == 0) return null;
+            var row = AuditRecord.Create(action).By(use.ActorUid, use.ActorName).WithTarget(use.Target);
+            row.TimestampMs = use.TimestampMs;
+            if (use.HasPosition) row.At(use.X, use.Y, use.Z, use.Dimension);
+            if (use.Stacks.FirstOrDefault(s => s.Role == AuditStackRole.Container) is { } container) row.Stack(Copy(container, AuditStackRole.Container, 1));
+            CopyData(use, row, "became");
+            if (use.Extra != null) row.WithExtra(use.Extra);
+            foreach (var own in moved)
+            {
+                if (Take(own, role) is { } stack) row.Stack(stack);
+            }
+            made.Add(row);
+            return row.Qty(moved.Count == 0 ? 0 : row.Stacks.Where(s => s.Role == role).Sum(s => s.Quantity));
+        }
+
+        // A meal taken in a bowl, or poured back out of one: the bowl is part of that, not another item put in or taken
+        if (lost.Count == 1 && gained.Count == 1 && SameVessel(lost[0], gained[0]))
+        {
+            bool pouredBack = lost[0].Stack?.Collectible is IBlockMealContainer && gained[0].Stack?.Collectible is not IBlockMealContainer;
+            if (pouredBack)
+            {
+                var row = Make(AuditActions.InventoryPut, lost, AuditStackRole.Put);
+                if (Take(gained[0], AuditStackRole.Taken) is { } empty) row?.Stack(empty);
+            }
+            else
+            {
+                var row = Make(AuditActions.InventoryTake, gained, AuditStackRole.Taken);
+                if (Take(lost[0], AuditStackRole.Consumed) is { } bowl) row?.Stack(bowl);
+            }
+            return made;
+        }
+
+        var usedUp = lost.Where(o => ctx.UsedUp?.Invoke(o, use) == true).ToList();
+        lost.RemoveAll(usedUp.Contains);
+        if (gained.Count > 0)
+        {
+            // The block itself, when the click made it go away
+            bool gone = use.Data?.GetValueOrDefault("became") == Air;
+            Make(gone ? AuditActions.ItemPickup : AuditActions.InventoryTake, gained, gone ? AuditStackRole.PickedUp : AuditStackRole.Taken);
+        }
+        Make(AuditActions.InventoryPut, lost, AuditStackRole.Put);
+        foreach (var own in usedUp)
+        {
+            if (Take(own, AuditStackRole.Consumed) is { } stack) (made.Count > 0 ? made[0] : use).Stack(stack);
+        }
+        return made;
+    }
+
+    /// <summary>A tool that broke on the block: it is gone, not in it.</summary>
+    private static bool WornOut(OwnStack own)
+        => own.Stack?.Collectible is { } c && c.GetMaxDurability(own.Stack) > 1 && c.GetRemainingDurability(own.Stack) <= 0;
+
+    /// <summary>
+    /// One vessel empty and full: the full one names the empty one it becomes when eaten (also a mod's meal in a game bowl),
+    /// or they are alike by code ("game:bowl-blue-fired" and "game:bowl-blue-meal").
+    /// </summary>
+    private static bool SameVessel(OwnStack a, OwnStack b)
+    {
+        static string? Vessel(OwnStack own)
+        {
+            var cls = own.Stack?.Class ?? own.Data?.Class;
+            int dash = own.Code.LastIndexOf('-');
+            return cls == EnumItemClass.Block && dash > 0 && own.Code.IndexOf('-') < dash ? own.Code.Substring(0, dash) : null;
+        }
+        static bool Empties(OwnStack full, OwnStack empty)
+            => full.Stack?.Collectible.Attributes?["eatenBlock"].AsString() is { } code && AssetLocation.Create(code, full.Stack.Collectible.Code.Domain).ToString() == empty.Code;
+        if (a.Remaining != b.Remaining) return false;
+        return Empties(a, b) || Empties(b, a) || Vessel(a) is { } vessel && vessel == Vessel(b);
+    }
+
+    private static bool IsUsedUp(OwnStack own, AuditRecord use, IWorldAccessor world)
+    {
+        if (own.Stack?.Collectible is not { } item || !use.HasPosition) return false;
+        if (item.Attributes?["fertilizerProps"].Exists == true) return true;
+        var pos = LargeBlocks.PosOf(use);
+        var block = world.BlockAccessor.GetBlock(pos);
+        var be = world.BlockAccessor.GetBlockEntity(pos);
+        // Coal or chalk to write a sign or a label with
+        if (item.Attributes?["pigment"].Exists == true
+            && (block is BlockSign or BlockSignPost || be is BlockEntityGenericTypedContainer or BlockEntityCrate)) return true;
+        if (use.Data?.ContainsKey("became") != true) return false;
+        // It made the block into its next stage (a firepit being laid, daub on wattle). A torch holder gives its torch back
+        return block is BlockFirepit || block is not BlockTorchHolder && be == null;
     }
 
     /// <summary>

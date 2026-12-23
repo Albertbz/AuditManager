@@ -951,7 +951,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             if (sel?.Position == null) return;
             args.Handled = true;
             picking = false;
-            location = sel.Position.Copy();
+            location = LargeBlocks.MainPos(capi.World, sel.Position).Copy();
             radiusIndex = RadiusExactIndex;
             keepLocationOnOpen = true;
             TryOpen();
