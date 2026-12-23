@@ -63,6 +63,8 @@ public static class RowStacking
                 or AuditActions.WrittenWordWallPut or AuditActions.WrittenWordWallTake => "",
             // Sorting one's own inventories: whatever moved, wherever the player stood
             AuditActions.InventoryShuffle => "",
+            // Dressing one other player
+            AuditActions.PlayerEquip => e.Target ?? "",
             // Taking items out of the creative inventory: whatever was taken, wherever the player stood
             AuditActions.InventoryCreative => "",
             // A door or lever used again and again, or locked and unlocked

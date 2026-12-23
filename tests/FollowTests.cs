@@ -252,6 +252,7 @@ static class FollowTests
         Explosions(check, tempDb);
         WrittenWordLife(check, tempDb);
         StolenLife(check, tempDb);
+        DressedLife(check, tempDb);
         CorpseLife(check, tempDb);
         PlayerLife(check, tempDb);
         Origins(check, tempDb);
@@ -803,6 +804,50 @@ static class FollowTests
         }
         var own = Follow(9);
         check(own.SequenceEqual(new long[] { 9 }), "what a player's blast destroyed in a chest wasn't in their hands (got " + string.Join(",", own) + ")");
+    }
+
+    /// <summary>
+    /// Armor one player puts on another: worn, swapped off into the hand of who did it, put on again, and fallen on the
+    /// ground when it came off without room; then fallen off its own wearer.
+    /// </summary>
+    static void DressedLife(Action<bool, string> check, Func<string> tempDb)
+    {
+        var db = new AuditDatabase(tempDb());
+        db.Initialize();
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000;
+        const long Min = 60_000;
+        var item = Bytes(name: "Plate");
+        AuditRecord Dress(string uid, string name, long ts, int x, AuditStackRole role, string wearer, string wearerName)
+            => PlayerEntity.About(Row(AuditActions.PlayerEquip, uid, name, ts, x, x, role, item).WithTarget(wearerName), wearer, "game:player");
+        using (var w = db.OpenWriter())
+        {
+            w.Write(new[]
+            {
+                /* 1 */ Row(AuditActions.ItemPickup, "a", "Alice", t, 10, 10, AuditStackRole.PickedUp, item),
+                /* 2 */ Dress("a", "Alice", t + Min, 20, AuditStackRole.Put, "b", "Bob"),
+                // Where Bob stood, a chest with the same thing in it: not Bob's
+                /* 3 */ Row(AuditActions.InventoryTake, "x", "Xavier", t + Min + 30_000, 20, 20, AuditStackRole.Taken, item).WithTarget("game:chest-east"),
+                // Carol swaps it for another piece
+                /* 4 */ Dress("c", "Carol", t + 2 * Min, 30, AuditStackRole.Taken, "b", "Bob"),
+                /* 5 */ Dress("c", "Carol", t + 3 * Min, 40, AuditStackRole.Put, "d", "Dave"),
+                /* 6 */ Dress("a", "Alice", t + 4 * Min, 50, AuditStackRole.Contents, "d", "Dave"),
+                /* 7 */ Row(AuditActions.ItemPickup, "e", "Erin", t + 4 * Min + 5000, 51, 50, AuditStackRole.PickedUp, item),
+                /* 8 */ Row(AuditActions.InventoryShuffle, "e", "Erin", t + 5 * Min, 60, 60, AuditStackRole.Dropped, item),
+                /* 9 */ Row(AuditActions.ItemPickup, "f", "Frank", t + 5 * Min + 5000, 60, 61, AuditStackRole.PickedUp, item),
+                // The wearers are known players
+                AuditRecord.Create(AuditActions.PlayerJoin).By("b", "Bob"), AuditRecord.Create(AuditActions.PlayerJoin).By("d", "Dave"),
+            });
+        }
+        List<long> Follow(long entry) => db.QueryTrail(new AuditQueryRequest { FollowMode = FollowModes.Trail, FollowEntryId = entry, FollowStackIndex = 0 },
+            new AuditTrail.Options(), CancellationToken.None).Entries.Where(e => !e.TrailBranch).Select(e => e.Id).Reverse().ToList();
+        var all = new long[] { 1, 2, 4, 5, 6, 7, 8, 9 };
+        foreach (long from in new long[] { 1, 2, 4, 5, 6, 9 })
+        {
+            var life = Follow(from);
+            check(life.SequenceEqual(all), $"following armor put on other players from row {from} (got {string.Join(",", life)})");
+        }
+        var chest = Follow(3);
+        check(chest.SequenceEqual(new long[] { 3 }), "armor put on a player isn't in a chest at that spot (got " + string.Join(",", chest) + ")");
     }
 
     /// <summary>
