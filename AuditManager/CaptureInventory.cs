@@ -143,6 +143,27 @@ internal sealed class CaptureInventory : IDisposable
         {
             sapi.Logger.Error("[auditmanager] Failed to patch block interactions, right-click transfers with blocks won't be audited: {0}", e);
         }
+
+        // Armor and clothes put on by right-clicking with them in hand: a swap of the two slots, without an inventory
+        // packet, and mostly without a targeted block either
+        try
+        {
+            MethodInfo? use = AccessTools.Method(typeof(CollectibleObject), nameof(CollectibleObject.OnHeldUseStart));
+            if (use == null)
+            {
+                sapi.Logger.Warning("[auditmanager] CollectibleObject.OnHeldUseStart not found; armor and clothes put on by right-clicking won't be audited.");
+            }
+            else
+            {
+                harmony.Patch(use,
+                    prefix: new HarmonyMethod(typeof(EquipPatches), nameof(EquipPatches.Prefix)),
+                    finalizer: new HarmonyMethod(typeof(EquipPatches), nameof(EquipPatches.Finalizer)));
+            }
+        }
+        catch (Exception e)
+        {
+            sapi.Logger.Error("[auditmanager] Failed to patch held item use, armor and clothes put on by right-clicking won't be audited: {0}", e);
+        }
     }
 
     // ---- Snapshot / diff ----
@@ -982,6 +1003,68 @@ internal sealed class CaptureInventory : IDisposable
             if (__state != null) __state.Held = slot?.Itemstack;
         }
         catch (Exception e) { Instance?.sapi.Logger.Debug("[auditmanager] held use snapshot failed: {0}", e.Message); }
+    }
+
+    /// <summary>The held stack and what the player wore when a held item use began.</summary>
+    public sealed class EquipState
+    {
+        public IServerPlayer Player = null!;
+        public ItemSlot Hand = null!;
+        public ItemStack Held = null!;
+        public IInventory Worn = null!;
+        public ItemStack?[] Before = null!;
+    }
+
+    /// <summary>
+    /// In a class of its own: Harmony shares <c>__state</c> between one class's patches on a method, and
+    /// <see cref="HeldUsePrefix"/> is on the same one with another type.
+    /// </summary>
+    private static class EquipPatches
+    {
+        public static void Prefix(ItemSlot slot, EntityAgent byEntity, EnumHandInteract useType, out EquipState? __state)
+        {
+            __state = null;
+            if (useType != EnumHandInteract.HeldItemInteract || byEntity?.World?.Side != EnumAppSide.Server || slot?.Itemstack is not { } held) return;
+            if (Instance is not { } self || !self.config.CaptureInventory || !self.config.CapturePlayerInventoryShuffles) return;
+            try
+            {
+                if (byEntity is not EntityPlayer ep || self.sapi.World.PlayerByUid(ep.PlayerUID) is not IServerPlayer player) return;
+                if (player.InventoryManager?.GetOwnInventory(GlobalConstants.characterInvClassName) is not { } worn || ReferenceEquals(slot.Inventory, worn)) return;
+                var before = new ItemStack?[worn.Count];
+                for (int i = 0; i < before.Length; i++) before[i] = worn[i]?.Itemstack;
+                __state = new EquipState { Player = player, Hand = slot, Held = held, Worn = worn, Before = before };
+            }
+            catch (Exception e) { self.sapi.Logger.Debug("[auditmanager] equip snapshot failed: {0}", e.Message); }
+        }
+
+        /// <summary>
+        /// The held stack itself is now worn: one move row, like the same swap made in the inventory window. What was worn
+        /// in that slot went to the hand and is on the row too.
+        /// </summary>
+        public static void Finalizer(EquipState? __state)
+        {
+            if (__state == null || Instance is not { } self) return;
+            try
+            {
+                var (hand, held, worn) = (__state.Hand, __state.Held, __state.Worn);
+                if (hand.Inventory == null || ReferenceEquals(hand.Itemstack, held)) return;
+                for (int i = 0; i < __state.Before.Length && i < worn.Count; i++)
+                {
+                    if (!ReferenceEquals(worn[i]?.Itemstack, held) || ReferenceEquals(__state.Before[i], held)) continue;
+                    int handSlot = hand.Inventory.GetSlotId(hand);
+                    var from = new List<SlotChange> { Change(hand.Inventory, handSlot, held, -held.StackSize) };
+                    var to = new List<SlotChange> { Change(worn, i, held, held.StackSize) };
+                    if (__state.Before[i] is { } old && ReferenceEquals(hand.Itemstack, old))
+                    {
+                        from.Add(Change(worn, i, old, -old.StackSize));
+                        to.Add(Change(hand.Inventory, handSlot, old, old.StackSize));
+                    }
+                    self.RecordMove(__state.Player, Describe(from), to, Describe(to));
+                    return;
+                }
+            }
+            catch (Exception e) { self.sapi.Logger.Debug("[auditmanager] equip capture failed: {0}", e.Message); }
+        }
     }
 
     public static void BlockFinalizer(Snapshot? __state)
