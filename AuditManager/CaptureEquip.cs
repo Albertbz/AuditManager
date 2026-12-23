@@ -182,7 +182,7 @@ internal sealed class CaptureEquip : IDisposable
     private void RecordOwn(State state, int slot, List<(int Slot, ItemStack Stack, int Size)> off)
     {
         if (!config.CapturePlayerInventoryShuffles) return;
-        string hand = $"{state.Hand.Inventory.ClassName} {state.Hand.Inventory.GetSlotId(state.Hand) + 1}";
+        string hand = MoveText.SlotName(state.Hand.Inventory, state.Hand.Inventory.GetSlotId(state.Hand));
         static string WornSlot(int i) => $"{GlobalConstants.characterInvClassName} {i + 1}";
         var from = new List<string> { hand };
         var to = new List<string> { WornSlot(slot) };
@@ -197,7 +197,7 @@ internal sealed class CaptureEquip : IDisposable
             rec.Stack(fell ? AuditStackRole.Dropped : AuditStackRole.Put, Whole(stack, size), size);
         }
         string a = string.Join(", ", from.Distinct()), b = string.Join(", ", to.Distinct());
-        log.Record(rec.WithTarget(a + " -> " + b).WithData("from", a).WithData("to", b).Qty(state.Held.StackSize + off.Sum(o => o.Size)));
+        log.Record(rec.WithTarget(MoveText.Target(a, b)).WithData("from", a).WithData("to", b).Qty(state.Held.StackSize + off.Sum(o => o.Size)));
     }
 
     private void RecordOther(State state, IPlayer wearer, List<(int Slot, ItemStack Stack, int Size)> off)
