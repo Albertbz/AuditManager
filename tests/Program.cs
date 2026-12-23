@@ -67,6 +67,20 @@ static class Program
         return r;
     }
 
+    static void TestMoveText()
+    {
+        Check(MoveText.Readable("hotbar 3 -> hotbar 12") == "hotbar 3 -> offhand", "an old offhand row reads as the offhand");
+        Check(MoveText.Readable("backpack 12, hotbar 1 -> hotbar 120") == "backpack 12, hotbar 1 -> hotbar 120", "other slots keep their names");
+        var now = MoveText.Swap("offhand, hotbar 3 -> hotbar 3, offhand", 2);
+        Check(now is [("offhand", "hotbar 3"), ("hotbar 3", "offhand")], "a swap says where each stack went");
+        var old = MoveText.Swap(MoveText.Readable("hotbar 3, hotbar 12 -> hotbar 3, hotbar 12"), 2);
+        Check(old is [("offhand", "hotbar 3"), ("hotbar 3", "offhand")], "a swap recorded before reads the same");
+        var worn = MoveText.Swap("hotbar 1, character 14 -> character 14, hotbar 1", 2);
+        Check(worn is [("hotbar 1", "character 14"), ("character 14", "hotbar 1")], "armor swapped by right-click reads as a swap");
+        Check(MoveText.Swap("hotbar 3 -> offhand", 1) == null && MoveText.Swap("hotbar 1, hotbar 2 -> backpack 1, backpack 2", 2) == null
+            && MoveText.Swap("backpack", 2) == null && MoveText.Swap(null, 2) == null, "other moves aren't swaps");
+    }
+
     static void Main(string[] args)
     {
         if (args.Contains("--perf")) { TestPerformance(); return; }
@@ -100,6 +114,7 @@ static class Program
         TestDiskSpace();
         TestInteractionMerge();
         TestRecordLimits();
+        TestMoveText();
         TestDamageTally();
         TestStackAttributes();
         TestStackNames();

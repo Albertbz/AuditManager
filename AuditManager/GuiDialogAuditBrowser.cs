@@ -2416,6 +2416,9 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
                 or AuditActions.Command or AuditActions.Auction or AuditActions.AdminKick or AuditActions.AdminBan or AuditActions.AdminUnban
                 or AuditActions.AdminGameMode or AuditActions.AdminPrivilege or AuditActions.AdminConfig
             || (e.Action == AuditActions.Trade && e.Stacks.Count == 0 && !string.IsNullOrEmpty(e.Text));
+        // A move between the player's own slots
+        string? move = e.Action == AuditActions.InventoryShuffle && e.Target != null && e.Target.Contains(" -> ") ? MoveText.Readable(e.Target) : null;
+        var swap = MoveText.Swap(move, view.Stacks.Count);
         // A container shows as an icon, so name it instead of printing its code
         // (an entity drawn by a picture is named by the target below)
         if (view.Container is { } c && (c.Name == null ? c.Stack != null : c.Dto.Code == CaptureDead.CorpseCode)
@@ -2435,6 +2438,18 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             sb.Append(string.Join(", ", names.Take(3)));
             if (names.Count > 3) sb.Append(", …");
         }
+        else if (swap != null)
+        {
+            // Two items that traded places: where each one went, with its own count
+            for (int i = 0; i < swap.Length; i++)
+            {
+                var s = view.Stacks[i];
+                sb.Append(i > 0 ? ",  " : "").Append(s.Stack?.GetName() ?? s.Dto.Code);
+                if (s.Dto.Quantity > 1) sb.Append(" x").Append(s.Dto.Quantity);
+                sb.Append(": ").Append(MoveText.Target(swap[i].From, swap[i].To));
+            }
+        }
+        else if (move != null) sb.Append(move);
         else if (!isTextLine && !string.IsNullOrEmpty(e.Target) && e.Action is not (AuditActions.GroundPut or AuditActions.GroundTake))
         {
             string? name = e.Target == CaptureDead.CorpseCode && view.CorpseOwner is { } owner ? Lang.Get("auditmanager:corpse-of", owner) : NameOf(e.Target);
@@ -2449,7 +2464,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             string shown = name ?? e.Target;
             if (sb.ToString() != shown) sb.Append(sb.Length > 0 ? " " : "").Append(shown);
         }
-        if (e.Quantity > 0 && !isTextLine) sb.Append(sb.Length > 0 ? "  " : "").Append('x').Append(e.Quantity);
+        if (e.Quantity > 0 && !isTextLine && swap == null) sb.Append(sb.Length > 0 ? "  " : "").Append('x').Append(e.Quantity);
         if (!string.IsNullOrEmpty(e.Text))
         {
             if (sb.Length > 0) sb.Append("  ");
@@ -2466,6 +2481,8 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
                     foreach (var kv in data)
                     {
                         if (HiddenData.Contains(kv.Key)) continue;
+                        // The slots of a move: said already
+                        if (move != null && kv.Key is "from" or "to") continue;
                         // A player: named already
                         if (kv.Key == "entity" && view.PlayerUid != null) continue;
                         // A titled sheet is named by its title: once is enough

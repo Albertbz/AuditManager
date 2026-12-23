@@ -334,7 +334,7 @@ internal sealed class CaptureInventory : IDisposable
         public int Slot;
         public ItemStack Stack = null!;
         public int Quantity;
-        public string Where => $"{Inv.ClassName} {Slot + 1}";
+        public string Where => MoveText.SlotName(Inv, Slot);
     }
 
     /// <summary>Where the items now on a player's cursor were picked up from, to describe where they end up.</summary>
@@ -503,6 +503,8 @@ internal sealed class CaptureInventory : IDisposable
         {
             // Moved directly between slots (shift-click, flips). Without a destination it went to the ground,
             // which the drop capture records.
+            // Two items that traded places (the offhand key): each one's old slot in the order of the new ones
+            if (from.Count == 2 && to.Count == 2 && from[0].Where == to[0].Where && from[1].Where == to[1].Where) from.Reverse();
             if (to.Count > 0) RecordMove(player, Describe(from), to, Describe(to));
             return false;
         }
@@ -681,7 +683,7 @@ internal sealed class CaptureInventory : IDisposable
     private void RecordMove(IServerPlayer player, string from, List<SlotChange> moved, string to)
     {
         var rec = AuditRecord.Create(AuditActions.InventoryShuffle).By(player).At(player.Entity)
-            .WithTarget(from + " -> " + to).WithData("from", from).WithData("to", to);
+            .WithTarget(MoveText.Target(from, to)).WithData("from", from).WithData("to", to);
         var deltas = new List<Delta>();
         foreach (var c in moved) Add(deltas, c.Stack, Math.Abs(c.Quantity), sapi.World);
         int total = 0;
