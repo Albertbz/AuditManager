@@ -111,6 +111,8 @@ public sealed class AuditConfig
     public void Migrate()
     {
         SkipVanillaLinesContaining ??= new();
+        TrailIgnoredAttributes ??= new();
+        TrailMachines ??= new();
         // 2: own-inventory moves became meaningful (tracked per slot) and are on by default
         if (ConfigVersion < 2) CapturePlayerInventoryShuffles = true;
         // 3: items put on / taken off entities are captured with full data, skip vanilla's text lines for them
@@ -160,4 +162,17 @@ public sealed class AuditConfig
     public int TrailPickupMinutes { get; set; } = 15;
     /// <summary>Hops a trail follows each way from the row it started at.</summary>
     public int TrailMaxHops { get; set; } = 100;
+    /// <summary>
+    /// More item attributes that don't make an item another one, for mods that write something on an item while it is
+    /// handled (the known ones are built in). A trail that ends at a change of such an attribute goes on once it is listed.
+    /// Stored rows are updated in the background after a change.
+    /// </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<string> TrailIgnoredAttributes { get; set; } = new();
+    /// <summary>
+    /// More containers and blocks that make things out of what is put in them, for mods (the known ones are built in):
+    /// the start of a row's "inventory" data up to the first dash ("mixingbowl"), or of the block's code without its domain.
+    /// </summary>
+    [JsonProperty(ObjectCreationHandling = ObjectCreationHandling.Replace)]
+    public List<string> TrailMachines { get; set; } = new();
 }

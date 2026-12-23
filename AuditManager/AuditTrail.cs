@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Microsoft.Data.Sqlite;
+using Vintagestory.API.Common;
 
 namespace AuditManager;
 
@@ -74,7 +75,24 @@ public sealed class AuditTrail
     {
         "stove", "oven", "quern", "barrel", "boiler", "condenser", "fruitpress", "forge", "stonecoffin", "crock",
         "cookedcontainer", "moldrack", "anvil", "anvilpart", "bloomery", "toolmold", "ingotmold", "crucible",
+        // The firepit's own, also used by modded firepits and cauldrons
+        "smelting",
+        // Mods: spinning wheels and looms, a mixing bowl, butchering and smoking hooks, StoneQuarry's rubble, bee hives
+        "spinningwheel", "flyshuttleloom", "mixingbowl", "butcherstation", "meathooks", "meathook", "SQ_RubbleStorage",
+        "langstrothsuper", "ceramicbroodpot",
     };
+
+    /// <summary>
+    /// The inventories of blocks that are worked down into what comes out of them (StoneQuarry's slabs into rock,
+    /// tree trunks into logs): nothing goes in, what is taken out was made of the block itself.
+    /// </summary>
+    internal static readonly HashSet<string> MaterialInventories = new(StringComparer.Ordinal) { "SQ_StoneSlab", "LM_TreeTrunk" };
+
+    /// <summary>More machines, from the server's config (<see cref="AuditConfig.TrailMachines"/>): inventories or blocks.</summary>
+    private static HashSet<string> extraMachines = new(StringComparer.Ordinal);
+
+    internal static void SetExtraMachines(IEnumerable<string>? names)
+        => extraMachines = new HashSet<string>((names ?? Array.Empty<string>()).Select(n => n?.Trim() ?? "").Where(n => n.Length > 0), StringComparer.Ordinal);
 
     /// <summary>
     /// Blocks that make things out of what is put on or in them without an inventory of their own that the rows name
@@ -84,6 +102,8 @@ public sealed class AuditTrail
     {
         "anvil", "firepit", "clayoven", "quern", "barrel", "toolmold", "ingotmold", "crucible", "bloomery", "forge",
         "stonecoffin", "fruitpress", "pitkiln", "cookingpot", "oven",
+        // Mods: a cauldron, church bell, key and button molds, and the top of the fruit press
+        "cauldron", "churchbellmold", "keymold", "mold", "fruitpresstop",
     };
 
     /// <summary>The row happened at a processing container: by its inventory, or by its block for vanilla's lines.</summary>
@@ -94,7 +114,8 @@ public sealed class AuditTrail
         int colon = t.IndexOf(':');
         string path = t.Substring(colon + 1);
         int dash = path.IndexOf('-');
-        return ProcessingBlocks.Contains(dash >= 0 ? path.Substring(0, dash) : path);
+        string kind = dash >= 0 ? path.Substring(0, dash) : path;
+        return ProcessingBlocks.Contains(kind) || extraMachines.Contains(kind);
     }
 
     /// <summary>A row's data says it happened in creative mode.</summary>
@@ -104,13 +125,17 @@ public sealed class AuditTrail
     internal static bool AtWorkplace(string? data) => data != null && data.Contains("\"workplace\":", StringComparison.Ordinal);
 
     /// <summary>The row happened in a processing inventory (see <see cref="ProcessingInventories"/>).</summary>
-    internal static bool InProcessing(string? data)
+    internal static bool InProcessing(string? data) => InventoryClass(data) is { } name
+        && (ProcessingInventories.Contains(name) || MaterialInventories.Contains(name) || extraMachines.Contains(name));
+
+    /// <summary>The class of the inventory a row happened in: its id up to the first dash.</summary>
+    private static string? InventoryClass(string? data)
     {
         const string Key = "\"inventory\":\"";
         int at = data?.IndexOf(Key, StringComparison.Ordinal) ?? -1;
-        if (at < 0) return false;
+        if (at < 0) return null;
         int start = at + Key.Length, end = data!.IndexOfAny(new[] { '-', '"' }, start);
-        return end > start && ProcessingInventories.Contains(data.Substring(start, end - start));
+        return end > start ? data.Substring(start, end - start) : null;
     }
 
     private const int Candidates = 8;
@@ -150,7 +175,8 @@ public sealed class AuditTrail
         var uncertainInto = new HashSet<(long, int)>();
         var madeInto = new HashSet<(long, int)>();
         var row = start;
-        // The item changes where something is made out of it: from there on the walk follows what it was made of (made into)
+        // The item changes where something is made out of it: from there on the walk follows what it was made of (made into).
+        // So does a block that was worked on where it stood
         long curFp = fp.Value;
         for (int i = 0; ; i++)
         {
@@ -165,9 +191,9 @@ public sealed class AuditTrail
                 uncertainInto.Add((row.EntryId, row.Idx));
                 if (!step.SecondItem) forks.Add(((row.EntryId, row.Idx), (row.EntryId, row.Idx), false));
             }
-            if (step.Made)
+            if (step.Made) madeInto.Add((row.EntryId, row.Idx));
+            if (step.Made || step.Changed)
             {
-                madeInto.Add((row.EntryId, row.Idx));
                 if (AuditDatabase.StackFingerprintOf(conn, step.Row.EntryId, step.Row.Idx) is not long made) break;
                 curFp = made;
             }
@@ -192,7 +218,7 @@ public sealed class AuditTrail
             var step = Next(curFp, row, holder, forward: true, visited);
             AddBranches(result, row, forward: true, step.Others);
             if (step.Row == null) break;
-            if (step.Made)
+            if (step.Made || step.Changed)
             {
                 if (AuditDatabase.StackFingerprintOf(conn, step.Row.EntryId, step.Row.Idx) is not long made) break;
                 curFp = made;
@@ -443,7 +469,7 @@ public sealed class AuditTrail
                             : $" OR s.role = {R(AuditStackRole.PickedUp)} AND {at}") + ")"
                     : $"(s.role = {R(AuditStackRole.Put)} AND {at} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)} AND e.action_id IS NOT {Act(AuditActions.PlayerEquip)}"
                         + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryPut)}, {Act(AuditActions.GroundPut)}, {Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}) AND {at}"
-                        + (holder.EntityId == 0 ? $" OR s.role = {R(AuditStackRole.MadeInto)} AND {AtPos}" : "") + ")");
+                        + $" OR s.role = {R(AuditStackRole.MadeInto)} AND {at})");
                 return where;
             case Kind.Ground:
                 where.Add("e.has_pos = 1 AND e.dim = $dim AND e.x BETWEEN $x - $r AND $x + $r AND e.y BETWEEN $y - $r AND $y + $r AND e.z BETWEEN $z - $r AND $z + $r");
@@ -472,7 +498,8 @@ public sealed class AuditTrail
     }
 
     /// <summary>One step of the walk: the row chosen, whether it is uncertain, and the other ways (null when none).</summary>
-    private readonly record struct Step(Row? Row, bool Uncertain, List<Row>? Others, bool SecondItem = false, bool Made = false);
+    /// <param name="Changed">The same thing, with another fingerprint from there on (a block chiseled where it stands, ore that dropped as an item).</param>
+    private readonly record struct Step(Row? Row, bool Uncertain, List<Row>? Others, bool SecondItem = false, bool Made = false, bool Changed = false);
 
     /// <summary>
     /// The next row (or, walking back, the previous one) with a stack of the fingerprint that moves it out of (into)
@@ -483,33 +510,21 @@ public sealed class AuditTrail
     private Step Next(long fp, Row from, Holder holder, bool forward, HashSet<(long, int)> visited)
     {
         token.ThrowIfCancellationRequested();
-        if (holder.Kind == Kind.Block) return new Step(NextOnBlock(fp, from, holder, forward, visited), false, null);
-
-        var candidates = new List<Row>();
-        if (!holder.MadeOnly)
-        using (var cmd = conn.CreateCommand())
+        if (holder.Kind == Kind.Block)
         {
-            var where = HolderWhere(cmd, holder, outOf: forward);
-            if (where == null) return default;
-            where.Insert(0, forward ? "s.entry_id > $cur" : "s.entry_id < $cur");
-            where.Insert(0, "s.fp = $fp");
-            cmd.Parameters.AddWithValue("$fp", fp);
-            cmd.Parameters.AddWithValue("$cur", from.EntryId);
-            cmd.CommandText = RowColumns
-                + " FROM stacks s CROSS JOIN entries e ON e.id = s.entry_id JOIN actions a ON a.id = e.action_id"
-                + " WHERE " + string.Join(" AND ", where)
-                + (forward ? " ORDER BY s.entry_id ASC" : " ORDER BY s.entry_id DESC") + " LIMIT " + Candidates;
+            var next = NextOnBlock(fp, from, holder, forward, visited, out bool worked);
+            return new Step(next, false, null, Changed: worked);
+        }
 
-            // A stack without readable bytes has an unknown durability: it fits anywhere
-            bool fromKnown = StackFingerprint.TryReadDurability(from.Blob, out int? fromDurability);
-            using var reader = cmd.ExecuteReader();
-            while (reader.Read())
-            {
-                var r = Read(reader);
-                if (visited.Contains((r.EntryId, r.Idx))) continue;
-                if (fromKnown && StackFingerprint.TryReadDurability(r.Blob, out int? toDurability) && !DurabilityFits(fromDurability, toDurability, forward)) continue;
-                candidates.Add(r);
-            }
+        var candidates = holder.MadeOnly ? new List<Row>() : Moves(fp, from, holder, forward, visited);
+        // A block that drops as the item of its own code (ore), and that item back to the block
+        bool changed = false;
+        if (candidates.Count == 0 && holder.Kind == Kind.Ground && from.Role == (forward ? AuditStackRole.Broken : AuditStackRole.PickedUp)
+            && OtherClassFingerprint(from, forward ? EnumItemClass.Block : EnumItemClass.Item) is long dropped)
+        {
+            candidates = Moves(dropped, from, holder, forward, visited);
+            if (!forward) candidates.RemoveAll(c => c.Role != AuditStackRole.Broken);
+            changed = candidates.Count > 0;
         }
         // Nothing came out as it went in (or went in as it came out): look for what was made of it (or what it was made of)
         bool made = false;
@@ -542,33 +557,72 @@ public sealed class AuditTrail
         bool second = !made && SecondItemBetween(fp, holder, forward, from.EntryId, chosen.EntryId);
         // With a second item about, the followed one may be the one that went the next way instead
         if (second) Other(candidates.Find(c => !ReferenceEquals(c, chosen) && c.EntryId != chosen.EntryId));
-        return new Step(chosen, others.Count > 0 || second, others.Count > 0 ? others : null, second, made);
+        return new Step(chosen, others.Count > 0 || second, others.Count > 0 ? others : null, second, made, changed);
+    }
+
+    /// <summary>The rows with a stack of the fingerprint that moves it out of (walking back, into) the holder, nearest first.</summary>
+    private List<Row> Moves(long fp, Row from, Holder holder, bool forward, HashSet<(long, int)> visited)
+    {
+        var moves = new List<Row>();
+        using var cmd = conn.CreateCommand();
+        var where = HolderWhere(cmd, holder, outOf: forward);
+        if (where == null) return moves;
+        where.Insert(0, forward ? "s.entry_id > $cur" : "s.entry_id < $cur");
+        where.Insert(0, "s.fp = $fp");
+        cmd.Parameters.AddWithValue("$fp", fp);
+        cmd.Parameters.AddWithValue("$cur", from.EntryId);
+        cmd.CommandText = RowColumns
+            + " FROM stacks s CROSS JOIN entries e ON e.id = s.entry_id JOIN actions a ON a.id = e.action_id"
+            + " WHERE " + string.Join(" AND ", where)
+            + (forward ? " ORDER BY s.entry_id ASC" : " ORDER BY s.entry_id DESC") + " LIMIT " + Candidates;
+
+        // A stack without readable bytes has an unknown durability: it fits anywhere
+        bool fromKnown = StackFingerprint.TryReadDurability(from.Blob, out int? fromDurability);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var r = Read(reader);
+            if (visited.Contains((r.EntryId, r.Idx))) continue;
+            if (fromKnown && StackFingerprint.TryReadDurability(r.Blob, out int? toDurability) && !DurabilityFits(fromDurability, toDurability, forward)) continue;
+            moves.Add(r);
+        }
+        return moves;
+    }
+
+    /// <summary>The fingerprint of the row's stack as the other class (a block as the item of the same code), null when it isn't of <paramref name="own"/>.</summary>
+    private long? OtherClassFingerprint(Row r, EnumItemClass own)
+    {
+        if (ClassAndCode(r) is not { } stack || stack.Class != (int)own) return null;
+        return StackFingerprint.FromBytes(r.Blob, (int)(own == EnumItemClass.Block ? EnumItemClass.Item : EnumItemClass.Block), stack.Code);
+    }
+
+    private (int Class, string Code)? ClassAndCode(Row r)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT s.class, IFNULL(c.code, s.code) FROM stacks s LEFT JOIN codes c ON c.id = s.code_id WHERE s.entry_id = $e AND s.idx = $i";
+        cmd.Parameters.AddWithValue("$e", r.EntryId);
+        cmd.Parameters.AddWithValue("$i", r.Idx);
+        using var reader = cmd.ExecuteReader();
+        return reader.Read() ? (reader.GetInt32(0), reader.GetString(1)) : null;
     }
 
     /// <summary>
     /// At a processing container or workplace: walking on from a put, what was made there afterwards (an item taken
-    /// out that never went in, or what a craft there made); walking back, what was put in and never came out again.
+    /// out when none of it was inside, or what a craft there made); walking back, what was put in and never came out again.
     /// Only within the container's life (between its breaks). Nearest first.
     /// </summary>
     private List<Row> MadeCandidates(Row from, Holder holder, bool forward, HashSet<(long, int)> visited)
     {
+        if (forward) return MadeFrom(from, holder, visited);
         using var cmd = conn.CreateCommand();
         const string At2 = "e2.has_pos = 1 AND e2.dim = $dim AND e2.x = $x AND e2.y = $y AND e2.z = $z";
-        string life = forward
-            ? $" AND e.id < IFNULL((SELECT MIN(e2.id) FROM entries e2 CROSS JOIN stacks s2 ON s2.entry_id = e2.id WHERE {At2} AND e2.id > $cur AND s2.role IN ({R(AuditStackRole.Broken)},{R(AuditStackRole.Carried)})), 9223372036854775807)"
-            : $" AND e.id > IFNULL((SELECT MAX(e2.id) FROM entries e2 CROSS JOIN stacks s2 ON s2.entry_id = e2.id WHERE {At2} AND e2.id < $cur AND s2.role IN ({R(AuditStackRole.Broken)},{R(AuditStackRole.Carried)})), -9223372036854775807)";
-        string made = $"s.role IN ({R(AuditStackRole.Created)},{R(AuditStackRole.MadeInto)},{R(AuditStackRole.MadeOnGround)},{R(AuditStackRole.Placed)}) AND e.action_id = {Act(AuditActions.Craft)}";
         cmd.CommandText = RowColumns + " FROM entries e CROSS JOIN stacks s ON s.entry_id = e.id JOIN actions a ON a.id = e.action_id"
-            + " WHERE e.has_pos = 1 AND e.dim = $dim AND e.x = $x AND e.y = $y AND e.z = $z" + life
-            + (forward
-                ? $" AND e.id > $cur AND (s.role = {R(AuditStackRole.Taken)} AND e.action_id IS NOT {Act(AuditActions.PlayerEquip)} AND NOT EXISTS (SELECT 1 FROM entries e2 CROSS JOIN stacks s2 ON s2.entry_id = e2.id"
-                    + $" WHERE {At2} AND e2.id < e.id AND s2.role = {R(AuditStackRole.Put)} AND s2.fp = s.fp) OR {made})"
-                    + " ORDER BY e.id ASC, s.idx"
-                : $" AND e.id < $cur AND s.role = {R(AuditStackRole.Put)} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)} AND e.action_id IS NOT {Act(AuditActions.PlayerEquip)}"
-                    + $" AND NOT EXISTS (SELECT 1 FROM entries e2 CROSS JOIN stacks s2 ON s2.entry_id = e2.id WHERE {At2} AND e2.id > e.id AND e2.id < $cur"
-                    + $" AND s2.role = {R(AuditStackRole.Taken)} AND s2.fp = s.fp)"
-                    + " ORDER BY e.id DESC, s.idx")
-            + " LIMIT " + Candidates;
+            + " WHERE e.has_pos = 1 AND e.dim = $dim AND e.x = $x AND e.y = $y AND e.z = $z"
+            + $" AND e.id > IFNULL((SELECT MAX(e2.id) FROM entries e2 CROSS JOIN stacks s2 ON s2.entry_id = e2.id WHERE {At2} AND e2.id < $cur AND s2.role IN ({R(AuditStackRole.Broken)},{R(AuditStackRole.Carried)})), -9223372036854775807)"
+            + $" AND e.id < $cur AND s.role = {R(AuditStackRole.Put)} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)} AND e.action_id IS NOT {Act(AuditActions.PlayerEquip)}"
+            + $" AND NOT EXISTS (SELECT 1 FROM entries e2 CROSS JOIN stacks s2 ON s2.entry_id = e2.id WHERE {At2} AND e2.id > e.id AND e2.id < $cur"
+            + $" AND s2.role = {R(AuditStackRole.Taken)} AND s2.fp = s.fp)"
+            + " ORDER BY e.id DESC, s.idx LIMIT " + Candidates;
         AddPos(cmd, holder.Dim, holder.X, holder.Y, holder.Z);
         cmd.Parameters.AddWithValue("$cur", from.EntryId);
         var list = new List<Row>();
@@ -578,8 +632,63 @@ public sealed class AuditTrail
             var r = Read(reader);
             if (!visited.Contains((r.EntryId, r.Idx))) list.Add(r);
         }
+        reader.Close();
+        // Nothing was put in: it was made of the block that stood there
+        if (list.Count == 0 && InventoryClass(from.Data) is { } name && MaterialInventories.Contains(name)
+            && BlockPlaced(holder, from.EntryId) is { } block && !visited.Contains((block.EntryId, block.Idx))) list.Add(block);
         return list;
     }
+
+    /// <summary>
+    /// What was made at the holder's spot after the row. Counts what went in and out from the start: a crucible put back
+    /// once doesn't make every later one an item that was put in.
+    /// </summary>
+    private List<Row> MadeFrom(Row from, Holder holder, HashSet<(long, int)> visited)
+    {
+        var made = new List<(long Entry, int Idx)>();
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = $"SELECT s.entry_id, s.idx, s.role, s.qty, s.fp, e.action_id IS {Act(AuditActions.Craft)}, e.action_id IS {Act(AuditActions.PlayerEquip)}"
+                + " FROM entries e CROSS JOIN stacks s ON s.entry_id = e.id WHERE e.has_pos = 1 AND e.dim = $dim AND e.x = $x AND e.y = $y AND e.z = $z"
+                + $" AND s.role IN ({R(AuditStackRole.Put)},{R(AuditStackRole.Taken)},{R(AuditStackRole.Broken)},{R(AuditStackRole.Carried)},"
+                + $"{R(AuditStackRole.Created)},{R(AuditStackRole.MadeInto)},{R(AuditStackRole.MadeOnGround)},{R(AuditStackRole.Placed)}) ORDER BY e.id, s.idx";
+            AddPos(cmd, holder.Dim, holder.X, holder.Y, holder.Z);
+            var inside = new Dictionary<long, long>();
+            using var reader = cmd.ExecuteReader();
+            while (made.Count < Candidates && reader.Read())
+            {
+                long entry = reader.GetInt64(0);
+                bool after = entry > from.EntryId, craft = reader.GetInt64(5) != 0;
+                var key = (entry, reader.GetInt32(1));
+                switch ((AuditStackRole)reader.GetInt32(2))
+                {
+                    case AuditStackRole.Broken or AuditStackRole.Carried:
+                        // The container's life ends
+                        if (after) return Rows();
+                        inside.Clear();
+                        break;
+                    case AuditStackRole.Put when !reader.IsDBNull(4):
+                        inside[reader.GetInt64(4)] = inside.GetValueOrDefault(reader.GetInt64(4)) + reader.GetInt64(3);
+                        break;
+                    case AuditStackRole.Taken:
+                        long had = reader.IsDBNull(4) ? 0 : inside.GetValueOrDefault(reader.GetInt64(4));
+                        if (had > 0) inside[reader.GetInt64(4)] = Math.Max(0, had - reader.GetInt64(3));
+                        else if (after && reader.GetInt64(6) == 0 && !visited.Contains(key)) made.Add(key);
+                        break;
+                    case AuditStackRole.Created or AuditStackRole.MadeInto or AuditStackRole.MadeOnGround or AuditStackRole.Placed:
+                        if (after && craft && !visited.Contains(key)) made.Add(key);
+                        break;
+                }
+            }
+        }
+        return Rows();
+
+        List<Row> Rows() => made.Select(m => ReadRow(m.Entry, m.Idx)).OfType<Row>().ToList();
+    }
+
+    /// <summary>The placement of the block at the holder's spot, null when it isn't recorded.</summary>
+    private Row? BlockPlaced(Holder at, long before)
+        => LifeEvent((at.Dim, at.X, at.Y, at.Z), before, forward: false) is { Role: AuditStackRole.Placed } placed ? placed : null;
 
     /// <summary>
     /// Whether another stack of the fingerprint reached the holder (walking on; walking back, left it) strictly between
@@ -604,11 +713,13 @@ public sealed class AuditTrail
 
     /// <summary>
     /// The block holder's next (previous) row: whatever next removed (last placed) the block at its position, which
-    /// continues the trail only when it is the same item. A later block of the same kind at the same spot is another
-    /// one: the trail never jumps over a break or placement to reach it.
+    /// continues the trail only when it is the same item, or one of the same code: that block was worked on where it stood
+    /// (<paramref name="changed"/>: chiseled, a sawhorse loaded). A later block of the same kind at the same spot is
+    /// another one: the trail never jumps over a break or placement to reach it.
     /// </summary>
-    private Row? NextOnBlock(long fp, Row from, Holder holder, bool forward, HashSet<(long, int)> visited)
+    private Row? NextOnBlock(long fp, Row from, Holder holder, bool forward, HashSet<(long, int)> visited, out bool changed)
     {
+        changed = false;
         using var cmd = conn.CreateCommand();
         // Entries first, by position: a block's spot has few rows, the fingerprint index would scan every like item
         cmd.CommandText = RowColumns + " FROM entries e CROSS JOIN stacks s ON s.entry_id = e.id JOIN actions a ON a.id = e.action_id"
@@ -631,7 +742,11 @@ public sealed class AuditTrail
         using (var reader = cmd.ExecuteReader()) r = reader.Read() ? Read(reader) : null;
         if (forward && FallFrom((holder.Dim, holder.X, holder.Y, holder.Z), from.EntryId, fp) is { } fall && (r == null || fall.EntryId < r.EntryId)) r = fall;
         if (r == null || visited.Contains((r.EntryId, r.Idx))) return null;
-        if (AuditDatabase.StackFingerprintOf(conn, r.EntryId, r.Idx) != fp) return null;
+        if (AuditDatabase.StackFingerprintOf(conn, r.EntryId, r.Idx) != fp)
+        {
+            if (ClassAndCode(from) is not { Class: (int)EnumItemClass.Block } block || ClassAndCode(r) != block) return null;
+            changed = true;
+        }
         bool fromKnown = StackFingerprint.TryReadDurability(from.Blob, out int? fromDurability);
         if (fromKnown && StackFingerprint.TryReadDurability(r.Blob, out int? toDurability) && !DurabilityFits(fromDurability, toDurability, forward)) return null;
         return r;
