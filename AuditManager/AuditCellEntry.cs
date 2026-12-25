@@ -102,7 +102,8 @@ public interface IAuditCellHost
     /// <summary>The mouse entered (<paramref name="hovered"/> true) or left a row. The host outlines the row's block in the world.</summary>
     void SetRowHovered(AuditEntryView view, bool hovered);
     void OnStackClicked(AuditEntryView view, StackView stack);
-    void FilterByPlayer(AuditEntryView view);
+    /// <summary>The player was clicked: the host filters by them, or first offers to open their inventory (see <see cref="InventoryManagerLink"/>).</summary>
+    void OnPlayerClicked(AuditEntryView view);
     void FilterByAction(AuditEntryView view);
     /// <summary>The coordinates were clicked: the host offers to teleport there or to filter by them.</summary>
     void OnPositionClicked(AuditEntryView view);
@@ -120,7 +121,7 @@ public interface IAuditCellHost
 /// One row of the browser, in fixed columns so rows line up: the time; the player over the action; the summary over
 /// the coordinates and an "imported" tag; then the container (or block) in a column of its own and the items.
 /// Each item carries its own signed count (red − out, green + in), and rows that move items both ways list the outgoing
-/// ones first. The player and action are links that filter by them, the coordinates offer to teleport there or to set
+/// ones first. The player and action are links that filter by them (the player can also offer to open their inventory), the coordinates offer to teleport there or to set
 /// them as the location, and the item
 /// icons show the normal tooltip on hover and open the stack details on click. Every text is one line, cut with "…"
 /// when it doesn't fit, so nothing can wrap onto the line below; hovering a cut text shows all of it.
@@ -420,7 +421,7 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
         {
             Text = view.Actor, Font = playerFont, X = WhoX, Y = top + Line1Y, MaxWidth = WhoWidth,
             // Filters by the full name, whatever the row has room to show
-            OnClick = view.Entry.ActorName != null ? () => host.FilterByPlayer(view) : null,
+            OnClick = view.Entry.ActorName != null ? () => host.OnPlayerClicked(view) : null,
         });
         bool stacked = view.Members != null;
         bool badge = stacked || view.Branch;

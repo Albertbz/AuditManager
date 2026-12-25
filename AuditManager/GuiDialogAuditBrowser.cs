@@ -144,7 +144,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
     private readonly AuditItemCatalog itemCatalog;
     private GuiDialogAuditItemPicker? itemPicker;
     // The menu a row's coordinates open: teleport there or set them as the location
-    private GuiDialogAuditPositionMenu? positionMenu;
+    private GuiDialogAuditRowMenu? rowMenu;
 
     // World outlines (client only): the area a chosen location searches, and the block of the row under the mouse
     private readonly AuditOutline outline;
@@ -182,7 +182,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
     private bool MouseOverAny()
     {
         int x = capi.Input.MouseX, y = capi.Input.MouseY;
-        return Over(this) || Over(stackDialog) || Over(timePicker) || Over(itemPicker) || Over(settingsDialog) || Over(positionMenu);
+        return Over(this) || Over(stackDialog) || Over(timePicker) || Over(itemPicker) || Over(settingsDialog) || Over(rowMenu);
 
         bool Over(GuiDialog? dialog) => dialog?.IsOpened() == true && dialog.SingleComposer?.Bounds.PointInside(x, y) == true;
     }
@@ -297,7 +297,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         timePicker?.TryClose();
         itemPicker?.TryClose();
         settingsDialog?.TryClose();
-        positionMenu?.TryClose();
+        rowMenu?.TryClose();
         base.OnGuiClosed();
     }
 
@@ -305,8 +305,8 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
     {
         // A new press: forget the row of the previous one, the row under the mouse claims it again if it gets the press
         PressedCell = null;
-        // A press elsewhere in the browser dismisses the coordinates menu (another row's coordinates open it again)
-        if (positionMenu?.IsOpened() == true && !positionMenu.IsInside(args.X, args.Y)) positionMenu.TryClose();
+        // A press elsewhere in the browser dismisses the row menu (another row's coordinates or player open it again)
+        if (rowMenu?.IsOpened() == true && !rowMenu.IsInside(args.X, args.Y)) rowMenu.TryClose();
         // The mouse's side buttons go back and forward, as in a web browser
         if (args.Button is EnumMouseButton.Button4 or EnumMouseButton.Button5 && SingleComposer?.Bounds.PointInside(args.X, args.Y) == true)
         {
@@ -966,10 +966,27 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
 
     // ---- Row links (IAuditCellHost) ----
 
-    public void FilterByPlayer(AuditEntryView view)
+    public void OnPlayerClicked(AuditEntryView view)
     {
-        if (view.Entry.ActorName == null) return;
-        playerFilter = view.Entry.ActorName;
+        var e = view.Entry;
+        if (e.ActorName is not { } name) return;
+        if (!InventoryManagerLink.CanOpen(capi, e.ActorUid))
+        {
+            FilterByPlayer(name);
+            return;
+        }
+        rowMenu ??= new GuiDialogAuditRowMenu(capi);
+        rowMenu.Show(name, new List<(string, Action)>
+        {
+            (Lang.Get("auditmanager:button-filterplayer"), () => FilterByPlayer(name)),
+            (Lang.Get("auditmanager:button-openinventory"), () => InventoryManagerLink.Open(capi, e.ActorUid!)),
+        });
+    }
+
+    private void FilterByPlayer(string name)
+    {
+        if (!IsOpened()) return;
+        playerFilter = name;
         // The text box isn't composed while the Filters panel is shut: the value is kept and shows when it opens
         SingleComposer?.GetTextInput("player")?.SetValue(playerFilter, false);
         RunQuery(true);
@@ -988,21 +1005,22 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
     {
         var e = view.Entry;
         if (!e.HasPosition) return;
-        positionMenu ??= new GuiDialogAuditPositionMenu(capi);
-        var more = new List<(string, Action)>();
-        // A row whose container has an icon follows it from the logged items window instead, and an entity always has one (see EntityIcon)
-        if (view.EntityId == 0 && view.Container == null && view.Members?.Any(m => m.EntityId != 0) != true && ContainerFollowOf(view) is { } follow)
+        rowMenu ??= new GuiDialogAuditRowMenu(capi);
+        var buttons = new List<(string, Action)>
         {
-            more.Add((Lang.Get("auditmanager:button-followcontainer"), follow));
-        }
-        positionMenu.Show(view.Position,
-            teleport: () => sendTeleport(new TeleportRequest { X = e.X, Y = e.Y, Z = e.Z, Dimension = e.Dimension }),
-            setLocation: () =>
+            (Lang.Get("auditmanager:button-teleport"), () => sendTeleport(new TeleportRequest { X = e.X, Y = e.Y, Z = e.Z, Dimension = e.Dimension })),
+            (Lang.Get("auditmanager:button-setlocation"), () =>
             {
                 if (!IsOpened()) return;
                 SetLocation(new BlockPos(e.X, e.Y, e.Z, e.Dimension), RadiusExactIndex);
-            },
-            more);
+            }),
+        };
+        // A row whose container has an icon follows it from the logged items window instead, and an entity always has one (see EntityIcon)
+        if (view.EntityId == 0 && view.Container == null && view.Members?.Any(m => m.EntityId != 0) != true && ContainerFollowOf(view) is { } follow)
+        {
+            buttons.Add((Lang.Get("auditmanager:button-followcontainer"), follow));
+        }
+        rowMenu.Show(view.Position, buttons);
     }
 
     public void SetRowHovered(AuditEntryView view, bool hovered)
@@ -2541,7 +2559,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
         timePicker?.Dispose();
         itemPicker?.Dispose();
         settingsDialog?.Dispose();
-        positionMenu?.Dispose();
+        rowMenu?.Dispose();
         base.Dispose();
     }
 }
