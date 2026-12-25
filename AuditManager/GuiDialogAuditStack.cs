@@ -266,6 +266,8 @@ public sealed class GuiDialogAuditStack : GuiDialogGeneric
         // The container's Follow follows the container itself (placed, broken, carried, placed again); it is only
         // given back if it was logged itself
         bool canFollow = containerSelected ? !inContent && followContainer != null : sel != null && !inContent && sel.Dto.Index >= 0;
+        // The player the row is about, while their icon is selected. Such an icon can't be searched for, so that button's place is free
+        string? playerUid = containerSelected && !inContent && SearchCode == null && InventoryManagerLink.CanOpen(capi, view.PlayerUid) ? view.PlayerUid : null;
         bool canGive = current != null && (!containerSelected || inContent || sel!.Dto.Index >= 0);
 
 
@@ -325,6 +327,9 @@ public sealed class GuiDialogAuditStack : GuiDialogGeneric
                 .EndIf()
                 .AddIf(canFollow)
                     .AddSmallButton(Lang.Get("auditmanager:button-follow"), OnFollow, followBounds, EnumButtonStyle.Normal, "follow")
+                .EndIf()
+                .AddIf(playerUid != null)
+                    .AddSmallButton(Lang.Get("auditmanager:button-openinventory"), () => OnOpenInventory(playerUid!), searchBounds, EnumButtonStyle.Normal, "openinventory")
                 .EndIf()
                 .AddIf(SearchCode != null)
                     .AddSmallButton(Lang.Get("auditmanager:button-addtosearch"), OnAddToSearch, searchBounds, EnumButtonStyle.Normal, "addtosearch")
@@ -469,6 +474,12 @@ public sealed class GuiDialogAuditStack : GuiDialogGeneric
         }
         TryClose();
         follow(v, sel);
+        return true;
+    }
+
+    private bool OnOpenInventory(string playerUid)
+    {
+        InventoryManagerLink.Open(capi, playerUid);
         return true;
     }
 

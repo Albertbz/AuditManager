@@ -230,6 +230,8 @@
     "pick-hint": "Audit log: left-click a block to see its history (right-click to cancel).",
     "button-teleport": "Teleport here",
     "button-setlocation": "Set as location",
+    "button-filterplayer": "Filter by player",
+    "button-openinventory": "Open inventory",
     "tag-imported": "imported",
     "stack-source": "Imported from {0}",
     "tp-dimension": "Teleporting into another dimension is not supported.",
