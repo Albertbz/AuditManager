@@ -26,7 +26,7 @@ namespace AuditManager;
 /// </summary>
 internal sealed class CaptureInventoryManager : IDisposable
 {
-    public const string ModId = "inventorymanager";
+    public const string ModId = "playerinventorymanager";
 
     /// <summary>The class of the inventories its window opens for the admin: "invmanager-{inventory}-{uid}".</summary>
     private const string ViewClassName = "invmanager";

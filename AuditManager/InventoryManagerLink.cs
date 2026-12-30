@@ -9,8 +9,8 @@ namespace AuditManager;
 /// </summary>
 public static class InventoryManagerLink
 {
-    private const string ModId = "inventorymanager";
-    private const string OpenEvent = "inventorymanager:open";
+    private const string ModId = "playerinventorymanager";
+    private const string OpenEvent = "playerinventorymanager:open";
 
     /// <summary>Whether to offer it for this player. Admins can't open their own inventory that way.</summary>
     public static bool CanOpen(ICoreClientAPI capi, string? playerUid)
