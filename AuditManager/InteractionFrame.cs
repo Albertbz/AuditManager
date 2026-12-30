@@ -513,9 +513,9 @@ internal static class InteractionFrame
             command = null;
         }
         // ...and an inventory cleared, put into a corpse or given back from one by command, whoever's it was (it is that player's row, so their items' trails end there)
-        // ...or a player downed, revived or executed by command (/downed ...)
+        // ...or a player downed, revived or executed by command (/downed ...), or their inventory opened (/inventory)
         if (command != null && rows.FirstOrDefault(r => r.Action is AuditActions.InventoryClear or AuditActions.DeadCreate or AuditActions.DeadReturn
-            or AuditActions.DownedKnock or AuditActions.DownedRevive or AuditActions.DownedExecute) is { } cleared)
+            or AuditActions.DownedKnock or AuditActions.DownedRevive or AuditActions.DownedExecute or AuditActions.InventoryManagerOpen) is { } cleared)
         {
             if (!string.IsNullOrEmpty(command.Text)) cleared.WithData("command", command.Text!);
             drop.Add(command);

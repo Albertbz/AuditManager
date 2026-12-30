@@ -248,12 +248,13 @@ public sealed class AuditTrail
         foreach (var o in others) result.Branches.Add(new Branch(from.EntryId, from.Idx, forward, o.EntryId, o.Idx));
     }
 
-    /// <summary>The stack was with the player the row is about, not its own: pickpocketed, or taken off for another piece.</summary>
+    /// <summary>The stack was with the player the row is about, not its own: pickpocketed, taken off for another piece, or taken out of their inventory by an admin.</summary>
     internal static bool FromOtherPlayer(AuditStackRole role, string? action) => role is AuditStackRole.Taken or AuditStackRole.Contents
-        && action is AuditActions.ThieveryPickpocket or AuditActions.PlayerEquip;
+        && action is AuditActions.ThieveryPickpocket or AuditActions.PlayerEquip or AuditActions.InventoryManagerTake;
 
-    /// <summary>The stack went to the player the row is about: put on them.</summary>
-    internal static bool ToOtherPlayer(AuditStackRole role, string? action) => action == AuditActions.PlayerEquip && role == AuditStackRole.Put;
+    /// <summary>The stack went to the player the row is about: put on them, or into their inventory by an admin.</summary>
+    internal static bool ToOtherPlayer(AuditStackRole role, string? action) => role is AuditStackRole.Put or AuditStackRole.MadeInto
+        && action is AuditActions.PlayerEquip or AuditActions.InventoryManagerPut;
 
     /// <summary>What kind of holder a row with a stack of this role took it out of.</summary>
     public static Kind KindBefore(AuditStackRole role, string action) => role switch
@@ -446,6 +447,8 @@ public sealed class AuditTrail
     private static readonly string CorpseSpills = $"{Act(AuditActions.DeadLootAll)}, {Act(AuditActions.DeadReturn)}, {Act(AuditActions.DeadExpire)}";
     /// <summary>The ids of <see cref="AuditActions.ConsumesFromBlock"/>.</summary>
     private static readonly string BlockConsumes = $"IFNULL({Act(AuditActions.WrittenWordWear)}, 0), IFNULL({Act(AuditActions.ThieveryBlast)}, 0), IFNULL({Act(AuditActions.ThieveryKey)}, 0)";
+    /// <summary>The ids of actions whose Taken and Put stacks went between two players (<see cref="FromOtherPlayer"/>, <see cref="ToOtherPlayer"/>), not in or out of a container at the position.</summary>
+    private static readonly string BetweenPlayers = $"IFNULL({Act(AuditActions.PlayerEquip)}, 0), IFNULL({Act(AuditActions.ThieveryPickpocket)}, 0), IFNULL({Act(AuditActions.InventoryManagerTake)}, 0), IFNULL({Act(AuditActions.InventoryManagerPut)}, 0)";
     /// <summary>A purchase at a stall (<see cref="AuditActions.IsStallTrade"/>).</summary>
     private static readonly string StallTrade = $"e.action_id = {Act(AuditActions.Trade)} AND e.entity_id IS NULL";
     /// <summary>The purchase's goods or payment were in the block at the position: the stall, or the register its data names (<paramref name="key"/>).</summary>
@@ -465,8 +468,8 @@ public sealed class AuditTrail
                 cmd.Parameters.AddWithValue("$actor", holder.ActorId);
                 cmd.Parameters.AddWithValue("$self", LastingIdOf(holder.ActorId));
                 where.Add(outOf
-                    // Taken by a pickpocket, or off for another piece: on the other player's row, about this one
-                    ? $"(s.role IN ({R(AuditStackRole.Taken)},{R(AuditStackRole.Contents)}) AND e.action_id IN ({Act(AuditActions.ThieveryPickpocket)}, {Act(AuditActions.PlayerEquip)}) AND e.entity_id = $self OR e.actor_id = $actor AND "
+                    // Taken by a pickpocket or an admin, or off for another piece: on the other player's row, about this one
+                    ? $"(s.role IN ({R(AuditStackRole.Taken)},{R(AuditStackRole.Contents)}) AND e.action_id IN ({Act(AuditActions.ThieveryPickpocket)}, {Act(AuditActions.PlayerEquip)}, {Act(AuditActions.InventoryManagerTake)}) AND e.entity_id = $self OR e.actor_id = $actor AND "
                     // A block (or entity) placed in creative mode leaves the held stack where it was
                         + $"(s.role IN ({R(AuditStackRole.Put)},{R(AuditStackRole.Dropped)},{R(AuditStackRole.Placed)},{R(AuditStackRole.Sold)},{R(AuditStackRole.Consumed)}) AND (e.action_id IS NOT {Act(AuditActions.InventoryShuffle)} OR s.role = {R(AuditStackRole.Dropped)})"
                         // A fallen block is on the row of whoever set it off, but never was theirs
@@ -478,7 +481,7 @@ public sealed class AuditTrail
                         // A carried block's contents, set down with it
                         + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}, {Act(AuditActions.InventoryPut)}, {Act(AuditActions.GroundPut)})))"
                     // Put on this player by another
-                    : $"(s.role = {R(AuditStackRole.Put)} AND e.action_id = {Act(AuditActions.PlayerEquip)} AND e.entity_id = $self OR e.actor_id = $actor AND (s.role IN ({R(AuditStackRole.Taken)},{R(AuditStackRole.PickedUp)},{R(AuditStackRole.Bought)},{R(AuditStackRole.Created)},{R(AuditStackRole.Given)},{R(AuditStackRole.Carried)})"
+                    : $"(s.role IN ({R(AuditStackRole.Put)},{R(AuditStackRole.MadeInto)}) AND e.action_id IN ({Act(AuditActions.PlayerEquip)}, {Act(AuditActions.InventoryManagerPut)}) AND e.entity_id = $self OR e.actor_id = $actor AND (s.role IN ({R(AuditStackRole.Taken)},{R(AuditStackRole.PickedUp)},{R(AuditStackRole.Bought)},{R(AuditStackRole.Created)},{R(AuditStackRole.Given)},{R(AuditStackRole.Carried)})"
                         + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.CarryPickup)}, {Act(AuditActions.InventoryTake)}, {Act(AuditActions.GroundTake)})))");
                 return where;
             case Kind.Container:
@@ -496,7 +499,7 @@ public sealed class AuditTrail
                 }
                 where.Add(outOf
                     // A full container taken or carried away takes its contents with it
-                    ? $"(s.role = {R(AuditStackRole.Taken)} AND {at} AND e.action_id IS NOT {Act(AuditActions.PlayerEquip)} OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryTake)}, {Act(AuditActions.GroundTake)}, {Act(AuditActions.CarryPickup)}, {Act(AuditActions.WrittenWordDrop)}, {CorpseSpills}) AND {at}"
+                    ? $"(s.role = {R(AuditStackRole.Taken)} AND {at} AND e.action_id NOT IN ({BetweenPlayers}) OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryTake)}, {Act(AuditActions.GroundTake)}, {Act(AuditActions.CarryPickup)}, {Act(AuditActions.WrittenWordDrop)}, {CorpseSpills}) AND {at}"
                         // A Written Word sheet that wore away where it was, what a blast destroyed in a chest
                         + $" OR s.role = {R(AuditStackRole.Consumed)} AND e.action_id IN ({BlockConsumes}) AND {at}"
                         // Sold at a stall, unless an admin shop made it
@@ -505,11 +508,11 @@ public sealed class AuditTrail
                         // The entity itself picked up
                         + (holder.EntityId == 0 ? $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({BlockSpills}) AND {AtPos}"
                             : $" OR s.role = {R(AuditStackRole.PickedUp)} AND {at}") + ")"
-                    : $"(s.role = {R(AuditStackRole.Put)} AND {at} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)} AND e.action_id IS NOT {Act(AuditActions.PlayerEquip)}"
+                    : $"(s.role = {R(AuditStackRole.Put)} AND {at} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)} AND e.action_id NOT IN ({BetweenPlayers})"
                         + $" OR s.role = {R(AuditStackRole.Contents)} AND e.action_id IN ({Act(AuditActions.InventoryPut)}, {Act(AuditActions.GroundPut)}, {Act(AuditActions.CarryPlace)}, {Act(AuditActions.CarryDrop)}) AND {at}"
                         // Paid at a stall
                         + (holder.EntityId != 0 ? "" : $" OR s.role = {R(AuditStackRole.Sold)} AND {StallTrade} AND {InStall(AuditActions.PaidTo, "$register")}")
-                        + $" OR s.role = {R(AuditStackRole.MadeInto)} AND {at})");
+                        + $" OR s.role = {R(AuditStackRole.MadeInto)} AND {at} AND e.action_id NOT IN ({BetweenPlayers}))");
                 return where;
             case Kind.Ground:
                 where.Add("e.has_pos = 1 AND e.dim = $dim AND e.x BETWEEN $x - $r AND $x + $r AND e.y BETWEEN $y - $r AND $y + $r AND e.z BETWEEN $z - $r AND $z + $r");
@@ -659,7 +662,7 @@ public sealed class AuditTrail
         cmd.CommandText = RowColumns + " FROM entries e CROSS JOIN stacks s ON s.entry_id = e.id JOIN actions a ON a.id = e.action_id"
             + " WHERE e.has_pos = 1 AND e.dim = $dim AND e.x = $x AND e.y = $y AND e.z = $z"
             + $" AND e.id > IFNULL((SELECT MAX(e2.id) FROM entries e2 CROSS JOIN stacks s2 ON s2.entry_id = e2.id WHERE {At2} AND e2.id < $cur AND s2.role IN ({R(AuditStackRole.Broken)},{R(AuditStackRole.Carried)})), -9223372036854775807)"
-            + $" AND e.id < $cur AND s.role = {R(AuditStackRole.Put)} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)} AND e.action_id IS NOT {Act(AuditActions.PlayerEquip)}"
+            + $" AND e.id < $cur AND s.role = {R(AuditStackRole.Put)} AND e.action_id IS NOT {Act(AuditActions.InventoryShuffle)} AND e.action_id NOT IN ({BetweenPlayers})"
             + $" AND NOT EXISTS (SELECT 1 FROM entries e2 CROSS JOIN stacks s2 ON s2.entry_id = e2.id WHERE {At2} AND e2.id > e.id AND e2.id < $cur"
             + $" AND s2.role = {R(AuditStackRole.Taken)} AND s2.fp = s.fp)"
             + " ORDER BY e.id DESC, s.idx LIMIT " + Candidates;
@@ -688,7 +691,7 @@ public sealed class AuditTrail
         var made = new List<(long Entry, int Idx)>();
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = $"SELECT s.entry_id, s.idx, s.role, s.qty, s.fp, e.action_id IS {Act(AuditActions.Craft)}, e.action_id IS {Act(AuditActions.PlayerEquip)}"
+            cmd.CommandText = $"SELECT s.entry_id, s.idx, s.role, s.qty, s.fp, e.action_id IS {Act(AuditActions.Craft)}, e.action_id IN ({BetweenPlayers})"
                 + " FROM entries e CROSS JOIN stacks s ON s.entry_id = e.id WHERE e.has_pos = 1 AND e.dim = $dim AND e.x = $x AND e.y = $y AND e.z = $z"
                 + $" AND s.role IN ({R(AuditStackRole.Put)},{R(AuditStackRole.Taken)},{R(AuditStackRole.Broken)},{R(AuditStackRole.Carried)},"
                 + $"{R(AuditStackRole.Created)},{R(AuditStackRole.MadeInto)},{R(AuditStackRole.MadeOnGround)},{R(AuditStackRole.Placed)}) ORDER BY e.id, s.idx";

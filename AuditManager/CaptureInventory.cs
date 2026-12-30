@@ -414,6 +414,8 @@ internal sealed class CaptureInventory : IDisposable
             }
 
             externalChanged = true;
+            // Another player's inventory, opened by an admin with the InventoryManager mod: recorded on its own
+            if (CaptureInventoryManager.Records(inv)) continue;
             var deltas = new List<Delta>();
             foreach (var c in changes) Add(deltas, c.Stack, c.Quantity, world);
             deltas.RemoveAll(d => d.Quantity == 0);
@@ -914,6 +916,7 @@ internal sealed class CaptureInventory : IDisposable
     public static void PacketPrefix(IPlayer byPlayer, InventoryBase ___inv, out Snapshot? __state)
     {
         __state = null;
+        CaptureInventoryManager.Creating = false;
         var self = Instance;
         if (self == null || !self.config.CaptureInventory) return;
         // Crafts this packet makes are one row, and the diff leaves out what they explain
@@ -1063,7 +1066,7 @@ internal sealed class CaptureInventory : IDisposable
     public static void CreatePostfix(Packet_Client packet, object client)
     {
         var self = Instance;
-        if (self == null || !self.config.CaptureCreative) return;
+        if (self == null) return;
         try
         {
             var player = ConnectedClients.PlayerOf(client);
@@ -1072,6 +1075,13 @@ internal sealed class CaptureInventory : IDisposable
             var inv = player.InventoryManager.GetInventory(p.TargetInventoryId);
             var stack = inv?[p.TargetSlot]?.Itemstack;
             if (stack == null) return;
+            // Made straight in another player's inventory, opened with the InventoryManager mod: its row says so
+            if (CaptureInventoryManager.Records(inv))
+            {
+                CaptureInventoryManager.Creating = true;
+                return;
+            }
+            if (!self.config.CaptureCreative) return;
             self.log.Record(AuditRecord.Create(AuditActions.InventoryCreative).By(player).At(player.Entity)
                 .WithTarget("creative").Qty(stack.StackSize).Stack(AuditStackRole.Created, stack));
         }

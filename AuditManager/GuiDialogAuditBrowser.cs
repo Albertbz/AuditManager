@@ -2175,8 +2175,8 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
 
         // Where: the one place they share, or how many places they span
         int places = members.Where(m => m.Entry.HasPosition).Select(m => (m.Entry.X, m.Entry.Y, m.Entry.Z, m.Entry.Dimension)).Distinct().Count();
-        // (a move inside the player's own inventories is wherever they stood: the newest place says enough)
-        head.Position = places > 1 && head.Entry.Action is not (AuditActions.InventoryShuffle or AuditActions.InventoryCreative) ? Lang.Get("auditmanager:stack-places", places) : newest.Position;
+        // (a move inside the player's own inventories, or another player's, is wherever they stood: the newest place says enough)
+        head.Position = places > 1 && head.Entry.Action is not (AuditActions.InventoryShuffle or AuditActions.InventoryCreative or AuditActions.InventoryManagerTake or AuditActions.InventoryManagerPut) ? Lang.Get("auditmanager:stack-places", places) : newest.Position;
         head.Detail = explosion ? ExplosionDetail(members) : blocksAsItems ? BuildingDetail(members) : StackDetail(head, members, mixed);
         return head;
     }

@@ -378,9 +378,9 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
             stripColor = actionColor = view.Entry.Action switch
             {
                 AuditActions.InventoryPut or AuditActions.BlockPlace or AuditActions.GroundPut or AuditActions.CarryPlace or AuditActions.CarryDrop
-                    or AuditActions.BlockReinforce or AuditActions.BlockLock => Green,
+                    or AuditActions.BlockReinforce or AuditActions.BlockLock or AuditActions.InventoryManagerPut => Green,
                 AuditActions.InventoryTake or AuditActions.BlockBreak or AuditActions.FireBurn or AuditActions.Explosion or AuditActions.ExplosionBlock or AuditActions.ThieveryBlast or AuditActions.BlockWeaken or AuditActions.ItemDrop or AuditActions.GroundTake or AuditActions.CarryPickup
-                    or AuditActions.BlockUnreinforce => Red,
+                    or AuditActions.BlockUnreinforce or AuditActions.InventoryManagerTake => Red,
                 _ when AuditActions.IsFight(view.Entry.Action) => Red,
                 AuditActions.PlayerDeath or AuditActions.DownedDown or AuditActions.DownedKnock or AuditActions.DownedExecute => Red,
                 _ => null,

@@ -270,6 +270,13 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
             RegisterModAction(CaptureThievery.ModId, AuditActions.ThieveryPickpocketFail, AuditCategory.Player, "auditmanager:action-thievery.pickpocketfail");
             captures.Add(new CaptureThievery(api, this, config, captureBlocks, harmony));
         }
+        if (CaptureInventoryManager.Present(api))
+        {
+            RegisterModAction(CaptureInventoryManager.ModId, AuditActions.InventoryManagerOpen, AuditCategory.Admin, "auditmanager:action-inventorymanager.open");
+            RegisterModAction(CaptureInventoryManager.ModId, AuditActions.InventoryManagerTake, AuditCategory.Admin, "auditmanager:action-inventorymanager.take");
+            RegisterModAction(CaptureInventoryManager.ModId, AuditActions.InventoryManagerPut, AuditCategory.Admin, "auditmanager:action-inventorymanager.put");
+            captures.Add(new CaptureInventoryManager(api, this, config, harmony));
+        }
         // Its purchases are trades like any other
         if (CaptureVinconomy.Present(api)) captures.Add(new CaptureVinconomy(api, this, config, captureBlocks, harmony));
 
@@ -678,6 +685,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
             _ when AuditActions.IsDowned(code) => Off((config.CaptureDowned, nameof(AuditConfig.CaptureDowned))),
             AuditActions.ThieveryBlast => Off((config.CaptureThievery, nameof(AuditConfig.CaptureThievery)), (config.CaptureExplosions, nameof(AuditConfig.CaptureExplosions))),
             _ when AuditActions.IsThievery(code) => Off((config.CaptureThievery, nameof(AuditConfig.CaptureThievery))),
+            _ when AuditActions.IsInventoryManager(code) => Off((config.CaptureInventoryManager, nameof(AuditConfig.CaptureInventoryManager))),
             AuditActions.PlayerJoin or AuditActions.PlayerLeave => Off((config.CaptureSessions, nameof(AuditConfig.CaptureSessions))),
             AuditActions.Chat => Off((config.CaptureChat, nameof(AuditConfig.CaptureChat))),
             // Commands, admin actions, auctions and other mods' audit lines are read from the server's audit log
