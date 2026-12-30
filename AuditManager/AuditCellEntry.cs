@@ -503,7 +503,7 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
     }
 
     /// <summary>The text cut with "…" so it is at most <paramref name="maxWidth"/> (unscaled) wide.</summary>
-    private static string Fit(string text, CairoFont font, double maxWidth)
+    internal static string Fit(string text, CairoFont font, double maxWidth)
     {
         double max = scaled(maxWidth);
         // No letter is narrower than 1 (unscaled): measuring more of a long text than that could fit is wasted

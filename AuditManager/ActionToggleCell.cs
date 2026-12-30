@@ -73,8 +73,11 @@ public sealed class ActionToggleCell : GuiElement, IGuiElementCell
         // A header's text sits on its band, a little in from the band's left edge
         double x = item.IsToggle ? BoxSize + 8 : item.IsHeader ? 4 : 0;
         double textY = item.IsHeader ? TopGap + 1 : 2;
-        text = new GuiElementRichtext(capi, new RichTextComponentBase[] { new RichTextComponent(capi, item.Label, font) },
-            ElementBounds.Fixed(x, textY, Math.Max(20, bounds.fixedWidth - x), Height).WithParent(Bounds));
+        double textWidth = Math.Max(20, bounds.fixedWidth - x);
+        // One line: a longer name would wrap onto the line below. Only a notice has room for more
+        string label = item.IsNotice ? item.Label : AuditCellEntry.Fit(item.Label, font, textWidth - 2);
+        text = new GuiElementRichtext(capi, new RichTextComponentBase[] { new RichTextComponent(capi, label, font) },
+            ElementBounds.Fixed(x, textY, textWidth, Height).WithParent(Bounds));
         boxOff = new LoadedTexture(capi);
         boxOn = new LoadedTexture(capi);
         hover = new LoadedTexture(capi);
