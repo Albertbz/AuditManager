@@ -200,7 +200,7 @@
     "action-thievery.pickpocket": "Pickpocketed",
     "action-thievery.pickpocketfail": "Failed to pickpocket",
     "action-thievery.blast": "Damaged by blast",
-    "action-inventorymanager.open": "Opened player inventory",
+    "action-inventorymanager.open": "Opened inventory",
     "action-inventorymanager.take": "Took from player",
     "action-inventorymanager.put": "Gave to player",
     "target-writtenword-wallsheet": "Sheet on a wall",
