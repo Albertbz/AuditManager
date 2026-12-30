@@ -176,6 +176,15 @@ public static class AuditActions
     public const string PlayerDamage = "player.damage";
     /// <summary>A player hurt by an entity (a mob, an animal): one row per fight, the entity is the target.</summary>
     public const string PlayerHurt = "player.hurt";
+    /// <summary>
+    /// A player beginning to apply a healing item (Other) to themself, another player or an animal, and the same once it
+    /// is applied: the item is used up (Consumed), data "health" is what it gives. One broken off has only the first row.
+    /// </summary>
+    public const string PlayerHealStart = "player.healstart";
+    public const string PlayerHeal = "player.heal";
+
+    /// <summary>One of the healing actions.</summary>
+    public static bool IsHealing(string? action) => action is PlayerHealStart or PlayerHeal;
     /// <summary>A player placing an item that becomes an entity: launching a raft or boat, setting up an armor stand...</summary>
     public const string EntityPlace = "entity.place";
     /// <summary>A player mounting or dismounting a boat, cart, sled, rideable animal, bed, seat...</summary>

@@ -111,11 +111,16 @@ internal sealed class CaptureDamage : IDisposable
     public static void DamagePrefix(Entity __instance, DamageSource __0, float __1, out Hit? __state)
     {
         __state = null;
+        if (__0?.Type == EnumDamageType.Heal)
+        {
+            CaptureHealing.NoteHeal(__instance, __0, __1);
+            return;
+        }
         if (Instance is not { } self || !self.config.CaptureEntityDamage && !self.config.CapturePlayerDamageTaken) return;
         try
         {
             if (__instance.World?.Side != EnumAppSide.Server || __0 == null || !__instance.Alive) return;
-            if (__0.Type == EnumDamageType.Heal || __instance is EntityItem) return;
+            if (__instance is EntityItem) return;
             // An override calling base: the outer call records it
             foreach (var h in inFlight) if (h.Target == __instance) return;
             Entity? cause = CaptureExplosions.CauseOf(__0, __instance);

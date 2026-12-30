@@ -2499,7 +2499,7 @@ public sealed class GuiDialogAuditBrowser : GuiDialogGeneric, IAuditCellHost, IA
             string? name = e.Target == CaptureDead.CorpseCode && view.CorpseOwner is { } owner ? Lang.Get("auditmanager:corpse-of", owner) : NameOf(e.Target);
             // An entity without a creature item: its name, not its code
             if (name == null && (AuditActions.IsFight(e.Action) || e.Action is AuditActions.EntityPlace or AuditActions.EntityMount or AuditActions.EntityDismount or AuditActions.ContainerOpen
-                or AuditActions.DownedDown or AuditActions.TextWrite)) name = EntityNameOf(e.Target);
+                or AuditActions.DownedDown or AuditActions.TextWrite or AuditActions.PlayerHealStart or AuditActions.PlayerHeal)) name = EntityNameOf(e.Target);
             // A holder that is neither an item nor a block (a Written Word sheet on a wall)
             // (no colon in the key: the game would take what is before it as the domain)
             string targetKey = "auditmanager:target-" + e.Target.Replace(':', '-');

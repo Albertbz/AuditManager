@@ -26,6 +26,9 @@ public static class RowStacking
     /// <summary>An explosion with the containers it blew up, and the other bombs it set off.</summary>
     public const string ExplosionFamily = "explosion";
 
+    /// <summary>Healing one player or animal: every item begun and applied is one stack.</summary>
+    public const string HealingFamily = "healing";
+
     /// <summary>The kind of actions that stack together with this one (see <see cref="BuildingFamily"/>), or null when only the same action does.</summary>
     public static string? Family(string? action) => action switch
     {
@@ -33,6 +36,7 @@ public static class RowStacking
             or AuditActions.FireSpread or AuditActions.FireBurn => BuildingFamily,
         AuditActions.Explosion or AuditActions.ExplosionBlock or AuditActions.ThieveryBlast => ExplosionFamily,
         AuditActions.InventoryTake or AuditActions.InventoryPut => ContainerFamily,
+        AuditActions.PlayerHealStart or AuditActions.PlayerHeal => HealingFamily,
         _ => null,
     };
 
@@ -65,6 +69,8 @@ public static class RowStacking
             AuditActions.InventoryShuffle => "",
             // Dressing one other player
             AuditActions.PlayerEquip => e.Target ?? "",
+            // Healing one player, or animals of one kind
+            AuditActions.PlayerHealStart or AuditActions.PlayerHeal => e.Target ?? "",
             // Taking items out of the creative inventory: whatever was taken, wherever the player stood
             AuditActions.InventoryCreative => "",
             // A door or lever used again and again, or locked and unlocked

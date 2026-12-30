@@ -184,7 +184,7 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
         AuditActions.PlayerJoin => Join,
         AuditActions.PlayerLeave => Leave,
         AuditActions.EntityMount or AuditActions.EntityDismount or AuditActions.DownedMove or AuditActions.DeadMove => Mount,
-        AuditActions.DownedRevive or AuditActions.DownedWake => Green,
+        AuditActions.DownedRevive or AuditActions.DownedWake or AuditActions.PlayerHealStart or AuditActions.PlayerHeal => Green,
         AuditActions.BlockChange or AuditActions.BlockFall => Modified,
         AuditActions.FireSpread => Punish,
         AuditActions.BlockUse or AuditActions.ContainerOpen or AuditActions.ThieveryKeyUse => Quiet,
@@ -389,7 +389,7 @@ public sealed class AuditCellEntry : GuiElement, IAuditRowCell
             actionColor ??= KindColor(view.Entry.Action, view.Category);
         }
         // The strip says the healing item was used up, the action is a good thing
-        if (view.Entry.Action == AuditActions.DownedRevive) actionColor = Green;
+        if (view.Entry.Action == AuditActions.DownedRevive || AuditActions.IsHealing(view.Entry.Action)) actionColor = Green;
 
         // ---- Text columns ----
         bool anyIcons = icons.Count > 0 || morePiece != null || arrow;

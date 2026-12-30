@@ -1019,6 +1019,15 @@ INSERT INTO actions(id, code) VALUES(1, 'block.break'), (2, 'block.place');";
         var visit = new List<AuditEntryDto> { Dto(AuditActions.InventoryTake, "a", 10_000, "game:chest-east", x: 1), Dto(AuditActions.InventoryPut, "a", 9_000, "game:chest-east", x: 1), Dto(AuditActions.InventoryTake, "a", 8_000, "game:chest-east", x: 1) };
         Check(RowStacking.Group(visit).Count == 1, "stacking: taking and putting at one container is one stack");
 
+        // Healing: beginning and applying are one stack, for one target
+        var healing = new List<AuditEntryDto>
+        {
+            Dto(AuditActions.PlayerHeal, "a", 14_000, "Bob"), Dto(AuditActions.PlayerHealStart, "a", 12_000, "Bob"),
+            Dto(AuditActions.PlayerHeal, "a", 10_000, "a"), Dto(AuditActions.PlayerHealStart, "a", 8_000, "a"), Dto(AuditActions.PlayerHealStart, "a", 7_000, "a"),
+        };
+        g = RowStacking.Group(healing);
+        Check(g.Count == 2 && g[0].Count == 2 && g[1].Count == 3, "stacking: healing one player is one stack, another player a new one");
+
         // A row that never stacks (a kill) in between ends the stack too
         var killed = new List<AuditEntryDto> { Dto(AuditActions.BlockBreak, "a", 10_000, "game:rock-granite"), Dto(AuditActions.EntityKill, "a", 9_000, "game:wolf"), Dto(AuditActions.BlockBreak, "a", 8_000, "game:rock-granite") };
         Check(RowStacking.Group(killed).Count == 3, "stacking: a row of the player's that never stacks ends the stack");
