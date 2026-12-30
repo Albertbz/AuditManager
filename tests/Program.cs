@@ -1697,11 +1697,11 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         // InventoryManager's lines: left out only once their row is recorded
         before = log.Records.Count;
         CaptureInventoryManager.Suppressing = true;
-        logger.Audit("[inventorymanager] {0} took 3x game:ingot-iron from Al's bags (uid-al)", "Bob");
+        logger.Audit("[playerinventorymanager] {0} took 3x game:ingot-iron from Al's bags (uid-al)", "Bob");
         logger.Audit("[othermod] {0} took a thing", "Bob");
         CaptureInventoryManager.Suppressing = false;
         Check(log.Records.Count == before + 1 && log.Records.Last().Target == "othermod", "InventoryManager's lines skipped while its action is recorded as a row");
-        logger.Audit("[inventorymanager] {0} took 3x game:ingot-iron from Al's bags (uid-al)", "Bob");
+        logger.Audit("[playerinventorymanager] {0} took 3x game:ingot-iron from Al's bags (uid-al)", "Bob");
         Check(log.Records.Count == before + 2 && log.Records.Last() is { Action: AuditActions.ModAudit, ActorUid: "uid-bob" }, "InventoryManager's lines kept when its capture is off");
 
         // What moved between two counts of a player's items (a stack is told from others by its class here)

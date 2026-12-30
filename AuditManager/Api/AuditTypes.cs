@@ -320,7 +320,8 @@ public static class AuditActions
             or ThieveryPickpocket or ThieveryPickpocketFail or ThieveryBlast;
 
     // InventoryManager (recorded natively when that mod is installed, see CaptureInventoryManager). Rows of an admin about
-    // the player (the target, the row's "entityid") whose inventory it is, who can be offline.
+    // the player (the target, the row's "entityid") whose inventory it is, who can be offline. The codes keep the ID the mod
+    // had at first ("inventorymanager"), as rows already in the log have them.
     /// <summary>An admin opening another player's inventory.</summary>
     public const string InventoryManagerOpen = "inventorymanager.open";
     /// <summary>An admin taking items out of another player's inventory (Taken), and putting items into it (Put; MadeInto when made in creative mode).</summary>
