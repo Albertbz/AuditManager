@@ -355,6 +355,7 @@ internal sealed class CaptureDowned : IDisposable
             var rec = actorLabel == SelfRecovery ? OwnRow(AuditActions.DownedWake, ep) : By(Row(AuditActions.DownedRevive, ep), reviver, actorLabel);
             if (actorLabel == null && reviver != null) rec.Stack(AuditStackRole.Consumed, healingItem, 1);
             self.log.Record(rec);
+            CaptureHealing.CoverHeal();
             scope!.Covered = true;
         });
     }

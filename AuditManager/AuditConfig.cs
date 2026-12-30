@@ -59,6 +59,8 @@ public sealed class AuditConfig
     /// takes in its fight). Damage from no entity, such as falls, drowning or fire, is not recorded.
     /// </summary>
     public bool CapturePlayerDamageTaken { get; set; } = true;
+    /// <summary>Healing items (bandages, poultices) players begin to apply to themselves, other players or animals, and those applied. Not healing from food.</summary>
+    public bool CaptureHealing { get; set; } = true;
     public bool CaptureSessions { get; set; } = true;
     /// <summary>Players placing items that become entities: launching rafts and boats, setting up armor stands, straw dummies, creatures.</summary>
     public bool CaptureEntityPlacing { get; set; } = true;

@@ -133,6 +133,8 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         RegisterAction(AuditActions.GroundTake, AuditCategory.Item, "auditmanager:action-ground.take");
         RegisterAction(AuditActions.PlayerDeath, AuditCategory.Player, "auditmanager:action-player.death");
         RegisterAction(AuditActions.PlayerHurt, AuditCategory.Player, "auditmanager:action-player.hurt");
+        RegisterAction(AuditActions.PlayerHealStart, AuditCategory.Player, "auditmanager:action-player.healstart");
+        RegisterAction(AuditActions.PlayerHeal, AuditCategory.Player, "auditmanager:action-player.heal");
         RegisterAction(AuditActions.EntityKill, AuditCategory.Entity, "auditmanager:action-entity.kill");
         RegisterAction(AuditActions.EntityDamage, AuditCategory.Entity, "auditmanager:action-entity.damage");
         RegisterAction(AuditActions.EntityPlace, AuditCategory.Entity, "auditmanager:action-entity.place");
@@ -198,6 +200,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
         captures.Add(captureBlocks);
         captures.Add(new CaptureEntities(api, this, config, harmony, LearnPlayer));
         captures.Add(new CaptureDamage(api, this, config, harmony));
+        captures.Add(new CaptureHealing(api, this, config, harmony));
         captures.Add(new CaptureWorldEdits(api, this, config, captureBlocks, harmony));
         captures.Add(new CaptureDirectEdits(api, this, config, captureBlocks, harmony));
         captures.Add(new CaptureFalling(api, this, config, captureBlocks, harmony));
@@ -666,6 +669,7 @@ public sealed class AuditManagerModSystem : ModSystem, IAuditLog
             AuditActions.EntityKill or AuditActions.PlayerKill => Off((config.CaptureEntityKills, nameof(AuditConfig.CaptureEntityKills))),
             AuditActions.EntityDamage or AuditActions.PlayerDamage => Off((config.CaptureEntityDamage, nameof(AuditConfig.CaptureEntityDamage))),
             AuditActions.PlayerHurt => Off((config.CapturePlayerDamageTaken, nameof(AuditConfig.CapturePlayerDamageTaken))),
+            AuditActions.PlayerHealStart or AuditActions.PlayerHeal => Off((config.CaptureHealing, nameof(AuditConfig.CaptureHealing))),
             AuditActions.EntityPlace => Off((config.CaptureEntityPlacing, nameof(AuditConfig.CaptureEntityPlacing))),
             AuditActions.EntityMount or AuditActions.EntityDismount => Off((config.CaptureMounts, nameof(AuditConfig.CaptureMounts))),
             AuditActions.CarryPickup or AuditActions.CarryPlace or AuditActions.CarryDrop => Off((config.CaptureCarryOn, nameof(AuditConfig.CaptureCarryOn))),
