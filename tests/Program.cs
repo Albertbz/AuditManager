@@ -1028,6 +1028,15 @@ INSERT INTO actions(id, code) VALUES(1, 'block.break'), (2, 'block.place');";
         g = RowStacking.Group(healing);
         Check(g.Count == 2 && g[0].Count == 2 && g[1].Count == 3, "stacking: healing one player is one stack, another player a new one");
 
+        // An admin in a player's inventory: one visit, wherever the admin stands, and never one with a container's
+        var visits = new List<AuditEntryDto>
+        {
+            Dto(AuditActions.InventoryManagerPut, "a", 14_000, "Bob", x: 9), Dto(AuditActions.InventoryManagerTake, "a", 12_000, "Bob", x: 1),
+            Dto(AuditActions.InventoryManagerTake, "a", 10_000, "Al", x: 1), Dto(AuditActions.InventoryTake, "a", 9_000, "Al", x: 1),
+        };
+        g = RowStacking.Group(visits);
+        Check(g.Count == 3 && g[0].Count == 2, "stacking: taking and putting in one player's inventory is one stack, another player's a new one");
+
         // A row that never stacks (a kill) in between ends the stack too
         var killed = new List<AuditEntryDto> { Dto(AuditActions.BlockBreak, "a", 10_000, "game:rock-granite"), Dto(AuditActions.EntityKill, "a", 9_000, "game:wolf"), Dto(AuditActions.BlockBreak, "a", 8_000, "game:rock-granite") };
         Check(RowStacking.Group(killed).Count == 3, "stacking: a row of the player's that never stacks ends the stack");
@@ -1684,6 +1693,33 @@ INSERT INTO actions(id, code) VALUES(1, 'inventory.take');";
         logger.Audit("[othermod] {0} did a thing at {1}", "Bob", "1, 2, 3 : 1");
         r = log.Records.Last();
         Check(r.Action == AuditActions.ModAudit && r.Target == "othermod" && r.ActorUid == "uid-bob" && r.Dimension == 1, "other mods' audit lines attributed and tagged");
+
+        // InventoryManager's lines: left out only once their row is recorded
+        before = log.Records.Count;
+        CaptureInventoryManager.Suppressing = true;
+        logger.Audit("[inventorymanager] {0} took 3x game:ingot-iron from Al's bags (uid-al)", "Bob");
+        logger.Audit("[othermod] {0} took a thing", "Bob");
+        CaptureInventoryManager.Suppressing = false;
+        Check(log.Records.Count == before + 1 && log.Records.Last().Target == "othermod", "InventoryManager's lines skipped while its action is recorded as a row");
+        logger.Audit("[inventorymanager] {0} took 3x game:ingot-iron from Al's bags (uid-al)", "Bob");
+        Check(log.Records.Count == before + 2 && log.Records.Last() is { Action: AuditActions.ModAudit, ActorUid: "uid-bob" }, "InventoryManager's lines kept when its capture is off");
+
+        // What moved between two counts of a player's items (a stack is told from others by its class here)
+        static ItemStack Item(EnumItemClass kind) => new() { Class = kind };
+        ItemStack bagA = Item(EnumItemClass.Item), bagB = Item(EnumItemClass.Item), rock = Item(EnumItemClass.Block), rocks = Item(EnumItemClass.Block);
+        CaptureInventoryManager.Counted Count(string part, ItemStack stack, int size) => new(part, stack, size);
+        (CaptureInventoryManager.Moved Taken, CaptureInventoryManager.Moved Put) Moves(CaptureInventoryManager.Counted[] was, CaptureInventoryManager.Counted[] now)
+            => CaptureInventoryManager.Compare(was.ToList(), now.ToList(), (x, y) => x.Class == y.Class);
+        var moves = Moves(new[] { Count("bags", bagA, 1), Count("bags", bagB, 1), Count("bags", rock, 5) }, new[] { Count("bags", bagA, 1), Count("bags", rock, 5) });
+        Check(moves.Put.Stacks.Count == 0 && moves.Taken.Stacks.Count == 1 && ReferenceEquals(moves.Taken.Stacks[0].Stack, bagB) && moves.Taken.Stacks[0].Quantity == 1,
+            "of two alike the one that is gone was taken");
+        moves = Moves(new[] { Count("hotbar", rock, 60) }, new[] { Count("hotbar", rock, 64), Count("bags", rocks, 6) });
+        Check(moves.Taken.Stacks.Count == 0 && moves.Put.Stacks.Count == 1 && moves.Put.Stacks[0].Quantity == 10 && moves.Put.Parts.SequenceEqual(new[] { "hotbar", "bags" }),
+            "one item put into several inventories is one stack");
+        moves = Moves(new[] { Count("bags", rock, 5) }, new[] { Count("hotbar", rock, 5) });
+        Check(moves.Taken.Parts.SequenceEqual(new[] { "bags" }) && moves.Put.Parts.SequenceEqual(new[] { "hotbar" }), "an item moved inside the player's inventories came out of one and went into the other");
+        moves = Moves(new[] { Count("bags", rock, 5), Count("bags", bagA, 1) }, new[] { Count("bags", bagA, 1), Count("bags", rocks, 5) });
+        Check(moves.Taken.Stacks.Count + moves.Put.Stacks.Count == 0, "items in other slots of the same inventory didn't move");
 
         // Dead's lines name the corpse by its id and mostly have no prefix: left out only while a patched Dead method runs
         const string Corpse = "corpse 1b4e28ba-2fa1-11d2-883f-0016d3cca427";

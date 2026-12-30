@@ -20,7 +20,7 @@ public static class RowStacking
 
     /// <summary>Breaking, placing and changing blocks in one area, with what fell or burned there: one stack, whatever the mix.</summary>
     public const string BuildingFamily = "building";
-    /// <summary>Taking from and putting into one container: one stack per visit.</summary>
+    /// <summary>Taking from and putting into one container, or another player's inventory: one stack per visit.</summary>
     public const string ContainerFamily = "container";
 
     /// <summary>An explosion with the containers it blew up, and the other bombs it set off.</summary>
@@ -35,7 +35,7 @@ public static class RowStacking
         AuditActions.BlockBreak or AuditActions.BlockPlace or AuditActions.BlockChange or AuditActions.BlockFall
             or AuditActions.FireSpread or AuditActions.FireBurn => BuildingFamily,
         AuditActions.Explosion or AuditActions.ExplosionBlock or AuditActions.ThieveryBlast => ExplosionFamily,
-        AuditActions.InventoryTake or AuditActions.InventoryPut => ContainerFamily,
+        AuditActions.InventoryTake or AuditActions.InventoryPut or AuditActions.InventoryManagerTake or AuditActions.InventoryManagerPut => ContainerFamily,
         AuditActions.PlayerHealStart or AuditActions.PlayerHeal => HealingFamily,
         _ => null,
     };
@@ -69,6 +69,8 @@ public static class RowStacking
             AuditActions.InventoryShuffle => "",
             // Dressing one other player
             AuditActions.PlayerEquip => e.Target ?? "",
+            // One player's inventory, items both ways
+            AuditActions.InventoryManagerTake or AuditActions.InventoryManagerPut => "player " + (e.Target ?? ""),
             // Healing one player, or animals of one kind
             AuditActions.PlayerHealStart or AuditActions.PlayerHeal => e.Target ?? "",
             // Taking items out of the creative inventory: whatever was taken, wherever the player stood

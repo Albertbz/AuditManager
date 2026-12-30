@@ -89,6 +89,11 @@ public sealed class AuditConfig
     /// </summary>
     public bool CaptureThievery { get; set; } = true;
     /// <summary>
+    /// Admins opening other players' inventories with the InventoryManager mod (only when it is installed), and what they
+    /// take and put. Off: its own log lines are recorded as text instead, and what moves as with any container.
+    /// </summary>
+    public bool CaptureInventoryManager { get; set; } = true;
+    /// <summary>
     /// Purchases at the stalls of the Vinconomy mod (only when it is installed). It logs none itself, so off means that a
     /// purchase only shows as the stall being opened or used.
     /// </summary>

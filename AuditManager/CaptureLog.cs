@@ -240,6 +240,8 @@ internal sealed class CaptureLog : IDisposable
             if (modId == ownModId) return null;
             // A Written Word action its capture records as a row (only while its patched method runs, on this thread)
             if (modId == CaptureWrittenWord.ModId && CaptureWrittenWord.Suppressing) return null;
+            // InventoryManager's, each only once its row is recorded
+            if (modId == CaptureInventoryManager.ModId && CaptureInventoryManager.Suppressing) return null;
             body = message.Substring(mod.Length);
             action = AuditActions.ModAudit;
         }

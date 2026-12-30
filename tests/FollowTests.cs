@@ -256,6 +256,7 @@ static class FollowTests
         ChangedByMods(check, tempDb);
         ExtraIgnoredKeys(check, tempDb);
         DressedLife(check, tempDb);
+        ManagedLife(check, tempDb);
         CorpseLife(check, tempDb);
         PlayerLife(check, tempDb);
         Origins(check, tempDb);
@@ -1057,6 +1058,48 @@ static class FollowTests
         }
         var chest = Follow(3);
         check(chest.SequenceEqual(new long[] { 3 }), "armor put on a player isn't in a chest at that spot (got " + string.Join(",", chest) + ")");
+    }
+
+    /// <summary>
+    /// An item an admin takes out of one player's inventory and puts into another's with the InventoryManager mod, who
+    /// drops it; and one the admin made straight into a player's inventory.
+    /// </summary>
+    static void ManagedLife(Action<bool, string> check, Func<string> tempDb)
+    {
+        var db = new AuditDatabase(tempDb());
+        db.Initialize();
+        long t = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3_600_000;
+        const long Min = 60_000;
+        byte[] item = Bytes(name: "Managed"), made = Bytes(name: "Made");
+        AuditRecord Move(string action, long ts, int x, AuditStackRole role, string player, string name, byte[] stack)
+            => PlayerEntity.About(Row(action, "a", "Admin", ts, x, x, role, stack).WithTarget(name), player, null);
+        using (var w = db.OpenWriter())
+        {
+            w.Write(new[]
+            {
+                /* 1 */ Row(AuditActions.ItemPickup, "b", "Bob", t, 10, 10, AuditStackRole.PickedUp, item),
+                // The admin stands where a chest with the same thing in it is: not that one
+                /* 2 */ Row(AuditActions.InventoryPut, "x", "Xavier", t + 1000, 20, 20, AuditStackRole.Put, item).WithTarget("game:chest-east"),
+                /* 3 */ Move(AuditActions.InventoryManagerTake, t + Min, 20, AuditStackRole.Taken, "b", "Bob", item),
+                /* 4 */ Move(AuditActions.InventoryManagerPut, t + 2 * Min, 20, AuditStackRole.Put, "c", "Carol", item),
+                /* 5 */ Row(AuditActions.InventoryTake, "x", "Xavier", t + 3 * Min, 20, 20, AuditStackRole.Taken, item).WithTarget("game:chest-east"),
+                /* 6 */ Row(AuditActions.ItemDrop, "c", "Carol", t + 4 * Min, 40, 40, AuditStackRole.Dropped, item),
+                /* 7 */ Move(AuditActions.InventoryManagerPut, t + 5 * Min, 20, AuditStackRole.MadeInto, "b", "Bob", made),
+                /* 8 */ Row(AuditActions.ItemDrop, "b", "Bob", t + 6 * Min, 50, 50, AuditStackRole.Dropped, made),
+            });
+        }
+        void Life(string what, params long[] all)
+        {
+            foreach (long from in all)
+            {
+                var life = db.QueryTrail(new AuditQueryRequest { FollowMode = FollowModes.Trail, FollowEntryId = from, FollowStackIndex = 0 },
+                    new AuditTrail.Options(), CancellationToken.None).Entries.Where(e => !e.TrailBranch).Select(e => e.Id).Reverse().ToList();
+                check(life.SequenceEqual(all), $"{what}, from row {from} (got {string.Join(",", life)})");
+            }
+        }
+        Life("following an item an admin moved from one player to another", 1, 3, 4, 6);
+        Life("what lay in a chest where the admin stood isn't it", 2, 5);
+        Life("an item made in a player's inventory starts there", 7, 8);
     }
 
     /// <summary>
